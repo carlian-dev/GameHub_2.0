@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import { HttpError } from "../utils/HttpError.js";
 import { toObjectId } from "../models/bson.js";
 import { createReservationLockManager } from "../utils/reservationLock.js";
+import { createReservationHoldStore } from "../utils/reservationHold.js";
 
 const NAME_RE = /^.{2,60}$/;
 const CONTACT_RE = /^[0-9+\-\s()]{7,25}$/;
@@ -64,6 +65,7 @@ export function reservationService({
 }) {
   const activityLogs = db && typeof db.collection === "function" ? db.collection("activityLogs") : null;
   const internalLockManager = createReservationLockManager({ db });
+  const holdStore = createReservationHoldStore({ db });
 
   // Use model locking if provided; fall back to internal lock manager.
   function withLock(resource, fn, options) {
@@ -157,6 +159,8 @@ export function reservationService({
       }
     }
     const end = new Date(start.getTime() + duration * 60 * 1000);
+    // The form hold this guest took while typing (see holdTable below).
+    const holdToken = String(input?.holdToken || "").trim();
 
     // Pessimistic lock on the requested table to prevent double-booking races.
     return await withLock(`table:${tableId}`, async () => {
@@ -164,6 +168,12 @@ export function reservationService({
       if (!table) throwErr(404, "table not found");
       if (table.archived) throwErr(422, "table is archived");
       if (table.status === "maintenance") throwErr(422, "table is under maintenance");
+
+      // Someone else is still filling the form for this table.
+      const holder = await holdStore.active(tableId);
+      if (holder && holder.owner !== holdToken) {
+        throwErr(409, "this table is being reserved right now");
+      }
 
       const overlaps = await reservationModel.findOverlapping(tableId, start, end);
       if (overlaps && overlaps.length > 0) {
@@ -208,8 +218,31 @@ export function reservationService({
         } catch (_) { /* audit best-effort */ }
       }
 
+      // The booking now owns the slot; free the form hold for everyone else.
+      await holdStore.release(tableId, holdToken);
+
       return { ok: true, reservation: shape(doc) };
     });
+  }
+
+  // Soft hold taken when a guest picks a table on the reservation form. It only
+  // blocks other guests' screens ("Ongoing reservation") and the booking check
+  // above; it expires on its own if the tab closes without releasing it.
+  async function holdTable(tableId, token) {
+    const id = String(tableId || "").trim();
+    if (!/^[0-9a-fA-F]{24}$/.test(id)) throwErr(422, "invalid table id");
+
+    const table = await tableModel.findById(id);
+    if (!table) throwErr(404, "table not found");
+    if (table.archived) throwErr(422, "table is archived");
+    if (table.status !== "available") throwErr(409, "table is not available right now");
+
+    return { ok: true, hold: await holdStore.acquire(id, token) };
+  }
+
+  async function releaseHold(tableId, token) {
+    await holdStore.release(tableId, token);
+    return { ok: true };
   }
 
   async function getByRef(ref, contactNumber) {
@@ -414,6 +447,8 @@ export function reservationService({
 
   return {
     createReservation,
+    holdTable,
+    releaseHold,
     getByRef,
     cancel,
     accept,

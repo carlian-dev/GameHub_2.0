@@ -40,6 +40,34 @@ export function reservationModel({ db }) {
       }
       return await coll.find(filter).toArray();
     },
+    /**
+     * Void pending/accepted bookings whose start time is older than the grace
+     * cutoff (a no-show). Returns the affected rows so the service can audit
+     * each one; the caller decides the grace window.
+     */
+    async expireNoShows(cutoff, now = new Date()) {
+      const stale = await coll
+        .find(
+          {
+            status: { $in: ["reserved", "accepted"] },
+            startTime: { $lt: cutoff },
+          },
+          { projection: { ref: 1, tableName: 1, status: 1, startTime: 1 } }
+        )
+        .toArray();
+      if (!stale.length) return [];
+      await coll.updateMany(
+        {
+          _id: { $in: stale.map((d) => d._id) },
+          status: { $in: ["reserved", "accepted"] },
+        },
+        {
+          $set: { status: "expired", expiredAt: now, updatedAt: now },
+          $inc: { version: 1 },
+        }
+      );
+      return stale;
+    },
     async create(doc) {
       // Retain MVCC version: 1
       const res = await coll.insertOne({ version: 1, ...doc });

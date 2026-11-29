@@ -144,6 +144,23 @@ describe("reservation customer email", () => {
     assert.equal(mailer.calls.length, 0);
   });
 
+  it("refuses to accept once the booking start time has arrived", async () => {
+    const mailer = fakeMailer();
+    const env = makeEnv({
+      startTime: new Date(Date.now() - 60 * 1000),
+      endTime: new Date(Date.now() + 119 * 60 * 1000),
+    });
+
+    await assert.rejects(service(env, mailer).accept("RS-20261105-ABCD", "admin-1"), (err) => {
+      assert.equal(err.status, 422);
+      assert.match(err.message, /start time/i);
+      return true;
+    });
+    // Still inside the no-show window: the request stays pending, not voided.
+    assert.equal(env.docs[0].status, "reserved");
+    assert.equal(mailer.calls.length, 0);
+  });
+
   it("does not email on reject", async () => {
     const mailer = fakeMailer();
     const result = await service(makeEnv(), mailer).reject("RS-20261105-ABCD", "admin-1");

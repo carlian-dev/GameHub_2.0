@@ -89,6 +89,13 @@ function durationLabel(r) {
 
 const GRACE_FALLBACK_MINUTES = 30;
 
+// Approval must happen before the guest's start time: at 2:01 AM a 2:00 AM
+// request can no longer be accepted. The server enforces the same rule.
+function startReached(r) {
+  const start = r.startTime ? new Date(r.startTime) : null;
+  return !!(start && !isNaN(start) && start.getTime() <= Date.now());
+}
+
 // No-show window: the guest keeps the table until start + grace minutes, then
 // the server voids the booking and the slot opens up again.
 function graceInfo(r) {
@@ -118,6 +125,11 @@ function graceLine(r) {
     return node;
   }
   if (r.status !== "reserved" && r.status !== "accepted") return null;
+  if (r.status === "reserved" && startReached(r)) {
+    node.classList.add("is-expired");
+    node.textContent = `Start time (${resClock(r.startTime)}) has passed — this request can no longer be accepted. It is voided as a no-show at ${deadline}.`;
+    return node;
+  }
   if (info.minutesLeft <= 0) {
     node.classList.add("is-expired");
     node.textContent = `Grace period ended at ${deadline} — the slot is released.`;
@@ -191,13 +203,20 @@ function buildCard(r) {
   const actions = el("div", "res-card-actions");
 
   if (r.status === "reserved") {
-    const accept = el("button", "res-btn res-btn-accept", "Accept");
-    accept.type = "button";
-    accept.onclick = () => decideReservation(r, "accept", card);
     const reject = el("button", "res-btn res-btn-reject", "Reject");
     reject.type = "button";
     reject.onclick = () => decideReservation(r, "reject", card);
-    actions.append(accept, reject);
+    if (startReached(r)) {
+      actions.append(
+        el("span", "res-card-decision", "Start time reached — no longer acceptable"),
+        reject
+      );
+    } else {
+      const accept = el("button", "res-btn res-btn-accept", "Accept");
+      accept.type = "button";
+      accept.onclick = () => decideReservation(r, "accept", card);
+      actions.append(accept, reject);
+    }
   } else if (r.status === "accepted") {
     const end = r.endTime ? new Date(r.endTime) : null;
     if (end && !isNaN(end) && end.getTime() <= Date.now()) {
@@ -348,8 +367,15 @@ async function decideReservation(r, mode, card) {
     ? ` A confirmation email will be sent to ${r.customerEmail}.`
     : " This guest has no email on file, so no notification will be sent.";
   const message = isAccept
-    ? `Accept reservation ${r.ref} for ${r.customerName} on ${r.tableName}? The table slot stays booked, and the guest has ${graceInfo(r).graceMinutes} minutes after the start time to arrive before the slot is released for others.${emailNote}`
+    ? `Accept reservation ${r.ref} for ${r.customerName} on ${r.tableName}? Requests can only be accepted before the start time, and the guest then has ${graceInfo(r).graceMinutes} minutes after it to arrive before the slot is released for others.${emailNote}`
     : `Reject reservation ${r.ref} for ${r.customerName}? The table slot is released for other customers.`;
+
+  if (isAccept && startReached(r)) {
+    const msg = "The reservation start time has passed — it can no longer be accepted.";
+    setResMsg(msg, "err");
+    dashToast(msg, "err", { title: "Accept failed" });
+    return;
+  }
 
   const yes = await dashConfirm(message, `${verb} reservation`);
   if (!yes) return;

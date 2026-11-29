@@ -94,6 +94,20 @@ export function reservationService({
     );
   }
 
+  // The guest's slot has begun, so the approval window is over: a 2:00 AM
+  // booking cannot be accepted at 2:01 AM. Rejecting stays possible.
+  function hasStarted(doc, now = new Date()) {
+    const startMs = doc && doc.startTime instanceof Date ? doc.startTime.getTime() : NaN;
+    return Number.isFinite(startMs) && now.getTime() >= startMs;
+  }
+
+  function startedMessage() {
+    return (
+      "cannot accept — this reservation's start time has already passed; " +
+      "requests must be accepted before the guest's start time"
+    );
+  }
+
   async function logExpired(entries, now) {
     if (!activityLogs || !entries.length) return;
     const rows = entries.map((doc) => ({
@@ -384,6 +398,12 @@ export function reservationService({
       if (nextStatus === "accepted" && isPastGrace(doc, now)) {
         await voidReservation(doc, now);
         throwErr(422, graceMessage());
+      }
+      // Approve before the guest's start time: once the clock reaches it the
+      // request can no longer be accepted (the grace sweep still voids it as a
+      // no-show if nobody acts). Nothing is written on this refusal.
+      if (nextStatus === "accepted" && hasStarted(doc, now)) {
+        throwErr(422, startedMessage());
       }
 
       const set = { status: nextStatus, updatedAt: now };

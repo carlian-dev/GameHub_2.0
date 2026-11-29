@@ -96,6 +96,9 @@
               <button type="button" data-filter="rejected" aria-pressed="false">
                 Rejected <span id="resRejectedCount">0</span>
               </button>
+              <button type="button" data-filter="expired" aria-pressed="false">
+                No-show <span id="resExpiredCount">0</span>
+              </button>
             </div>
             <span class="dash-stamp" id="resStamp"></span>
           </div>
@@ -103,7 +106,10 @@
             Accept a request to keep the table slot booked — the customer gets an
             <strong>ACCEPTED</strong> email automatically. Rejecting releases the slot.
             When the guest arrives, <strong>Start session</strong> on an accepted card
-            opens their table and marks it <strong>occupied</strong>.
+            opens their table and marks it <strong>occupied</strong>. Each card shows the
+            arrival deadline: a reservation not started within <strong>30 minutes</strong>
+            of its start time is voided automatically and the slot opens up for other
+            reservations.
           </p>
           <div class="dash-msg" id="resMsg" role="status">Loading…</div>
           <div class="res-queue" id="resList"></div>

@@ -12,6 +12,7 @@ const RES_BADGE = {
   cancelled: "archived",
   "checked-in": "occupied",
   completed: "closed",
+  expired: "archived",
 };
 const RES_LABEL = {
   reserved: "Pending",
@@ -20,6 +21,7 @@ const RES_LABEL = {
   cancelled: "Cancelled",
   "checked-in": "In play",
   completed: "Completed",
+  expired: "No-show",
 };
 
 const RES_FILTERS = {
@@ -28,6 +30,7 @@ const RES_FILTERS = {
   accepted: (r) => r.status === "accepted",
   seated: (r) => r.status === "checked-in",
   rejected: (r) => r.status === "rejected",
+  expired: (r) => r.status === "expired",
 };
 const RES_EMPTY = {
   pending: "All caught up — no requests waiting. New guest bookings show up here automatically.",
@@ -35,6 +38,7 @@ const RES_EMPTY = {
   accepted: "No accepted reservations waiting for check-in.",
   seated: "No checked-in reservations in play right now.",
   rejected: "No rejected reservations yet.",
+  expired: "No no-shows. Guests who don't arrive within the grace window show up here.",
 };
 
 const resState = { rows: [], filter: "pending" };
@@ -81,6 +85,51 @@ function durationLabel(r) {
   if (hours && rest) return `${hours} hr ${rest} min`;
   if (hours) return `${hours} hour${hours === 1 ? "" : "s"}`;
   return `${rest} min`;
+}
+
+const GRACE_FALLBACK_MINUTES = 30;
+
+// No-show window: the guest keeps the table until start + grace minutes, then
+// the server voids the booking and the slot opens up again.
+function graceInfo(r) {
+  const graceMinutes =
+    Number(r.graceMinutes) > 0 ? Number(r.graceMinutes) : GRACE_FALLBACK_MINUTES;
+  let endsAt = r.graceEndsAt ? new Date(r.graceEndsAt) : null;
+  const start = r.startTime ? new Date(r.startTime) : null;
+  if ((!endsAt || isNaN(endsAt)) && start && !isNaN(start)) {
+    endsAt = new Date(start.getTime() + graceMinutes * 60000);
+  }
+  if (!endsAt || isNaN(endsAt)) return { graceMinutes, endsAt: null, minutesLeft: null };
+  const minutesLeft =
+    typeof r.graceMinutesLeft === "number"
+      ? r.graceMinutesLeft
+      : Math.floor((endsAt.getTime() - Date.now()) / 60000);
+  return { graceMinutes, endsAt, minutesLeft };
+}
+
+function graceLine(r) {
+  const info = graceInfo(r);
+  if (!info.endsAt) return null;
+  const deadline = resClock(info.endsAt.toISOString());
+  const node = el("p", "res-card-grace");
+  if (r.status === "expired") {
+    node.classList.add("is-expired");
+    node.textContent = `No-show — slot released at ${deadline}. The table is open for other reservations.`;
+    return node;
+  }
+  if (r.status !== "reserved" && r.status !== "accepted") return null;
+  if (info.minutesLeft <= 0) {
+    node.classList.add("is-expired");
+    node.textContent = `Grace period ended at ${deadline} — the slot is released.`;
+    return node;
+  }
+  if (info.minutesLeft <= 10) node.classList.add("is-urgent");
+  const left =
+    info.minutesLeft >= 60
+      ? `${Math.floor(info.minutesLeft / 60)} hr ${info.minutesLeft % 60} min left`
+      : `${info.minutesLeft} min left`;
+  node.textContent = `Arrive by ${deadline} · ${left} before the reservation is voided`;
+  return node;
 }
 
 function el(tag, className, text) {
@@ -182,7 +231,10 @@ function buildCard(r) {
   }
 
   foot.append(booked, actions);
-  card.append(head, name, contactLine(r), whenGrid(r), foot);
+  const grace = graceLine(r);
+  card.append(head, name, contactLine(r), whenGrid(r));
+  if (grace) card.appendChild(grace);
+  card.appendChild(foot);
   return card;
 }
 
@@ -192,6 +244,7 @@ function updateCounts() {
     accepted: 0,
     seated: 0,
     rejected: 0,
+    expired: 0,
     all: resState.rows.length,
   };
   for (const r of resState.rows) {
@@ -199,6 +252,7 @@ function updateCounts() {
     else if (r.status === "accepted") counts.accepted += 1;
     else if (r.status === "checked-in") counts.seated += 1;
     else if (r.status === "rejected") counts.rejected += 1;
+    else if (r.status === "expired") counts.expired += 1;
   }
   const set = (id, n) => {
     const node = document.getElementById(id);
@@ -209,6 +263,7 @@ function updateCounts() {
   set("resAcceptedCount", counts.accepted);
   set("resSeatedCount", counts.seated);
   set("resRejectedCount", counts.rejected);
+  set("resExpiredCount", counts.expired);
 }
 
 function syncFilterTabs() {
@@ -267,6 +322,7 @@ function renderList() {
 function updateSummaryMessage() {
   const pending = resState.rows.filter((r) => r.status === "reserved").length;
   const seated = resState.rows.filter((r) => r.status === "checked-in").length;
+  const noShows = resState.rows.filter((r) => r.status === "expired").length;
   const total = resState.rows.length;
   const bits = [];
   if (pending > 0) {
@@ -274,6 +330,9 @@ function updateSummaryMessage() {
   }
   if (seated > 0) {
     bits.push(`${seated} session${seated === 1 ? "" : "s"} in play`);
+  }
+  if (noShows > 0) {
+    bits.push(`${noShows} no-show${noShows === 1 ? "" : "s"}`);
   }
   if (!bits.length) bits.push("All caught up — no requests waiting");
   setResMsg(
@@ -289,7 +348,7 @@ async function decideReservation(r, mode, card) {
     ? ` A confirmation email will be sent to ${r.customerEmail}.`
     : " This guest has no email on file, so no notification will be sent.";
   const message = isAccept
-    ? `Accept reservation ${r.ref} for ${r.customerName} on ${r.tableName}? The table slot stays booked for them.${emailNote}`
+    ? `Accept reservation ${r.ref} for ${r.customerName} on ${r.tableName}? The table slot stays booked, and the guest has ${graceInfo(r).graceMinutes} minutes after the start time to arrive before the slot is released for others.${emailNote}`
     : `Reject reservation ${r.ref} for ${r.customerName}? The table slot is released for other customers.`;
 
   const yes = await dashConfirm(message, `${verb} reservation`);
@@ -366,6 +425,7 @@ async function startReservationSession(r, card) {
     (early
       ? "This booking is in the future — starting now opens the table early.\n"
       : "") +
+    `Guests must be checked in within ${graceInfo(r).graceMinutes} minutes of the start time; after that the reservation is voided.\n` +
     `${r.tableName} will be marked occupied until about ${expectedEnd}.`;
 
   const yes = await dashConfirm(message, "Start session");

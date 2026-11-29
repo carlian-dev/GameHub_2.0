@@ -85,8 +85,14 @@ describe("superAdminScope", () => {
 function serviceFor(user, calls = {}) {
   return authService({
     userModel: {
-      findByEmail: async () => user,
-      findByUsername: async () => null,
+      findByEmail: async (email) => {
+        const clean = String(email).trim().toLowerCase();
+        return (user && user.email?.toLowerCase() === clean) ? user : null;
+      },
+      findByUsername: async (username) => {
+        const clean = String(username).trim().toLowerCase();
+        return (user && user.username?.toLowerCase() === clean) ? user : null;
+      },
       findById: async () => user,
     },
     settingsModel: {},
@@ -130,6 +136,34 @@ describe("stateless JWT sign-in", () => {
     assert.equal(claims.role, "super_admin");
     assert.equal(claims.ver, 0);
     assert.ok(claims.exp > claims.iat);
+  });
+
+  it("allows co-admin login by username and email with whitespace tolerance", async () => {
+    const passwordHash = await bcrypt.hash("AdminSecret123!", 4);
+    const coAdmin = {
+      _id: USER_ID,
+      username: "carl.admin",
+      email: "carl.admin@gamehub.local",
+      passwordHash,
+      role: "admin",
+      status: "active",
+    };
+
+    // Login with username
+    const resUsername = await serviceFor(coAdmin).login({
+      identifier: " carl.admin ",
+      password: "AdminSecret123!",
+    });
+    assert.equal(resUsername.user.role, "admin");
+    assert.equal(resUsername.user.username, "carl.admin");
+
+    // Login with email
+    const resEmail = await serviceFor(coAdmin).login({
+      identifier: " carl.admin@gamehub.local ",
+      password: "AdminSecret123!",
+    });
+    assert.equal(resEmail.user.role, "admin");
+    assert.equal(resEmail.user.email, "carl.admin@gamehub.local");
   });
 
   it("signs the tokenVersion so a logout can invalidate old tokens", () => {

@@ -444,7 +444,7 @@ export function authController({ authService, featureAccess }) {
   return {
     login: asyncHandler(async (req, res) => {
       const { email, username, password, recaptchaToken } = req.body || {};
-      const identifier = email || username || "";
+      const identifier = String(email || username || "").trim();
       const result = await authService.login(
         { identifier, password, recaptchaToken },
         req

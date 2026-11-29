@@ -98,7 +98,7 @@ export function authService({
   }
 
   return {
-    /** Dual identifier login: email if contains @, else username (cashier only). */
+    /** Dual identifier login: email if contains @, else username. */
     async login({ identifier, password, recaptchaToken }, req) {
       if (!identifier || !password) {
         const err = new Error("login and password are required");
@@ -111,11 +111,12 @@ export function authService({
         await recaptchaService.verify(recaptchaToken, req && req.ip);
       }
 
+      const cleanIdentifier = String(identifier).trim();
       let user;
-      if (String(identifier).includes("@")) {
-        user = await userModel.findByEmail(identifier);
+      if (cleanIdentifier.includes("@")) {
+        user = await userModel.findByEmail(cleanIdentifier);
       } else {
-        user = await userModel.findByUsername(identifier);
+        user = await userModel.findByUsername(cleanIdentifier);
       }
 
       if (!user) {

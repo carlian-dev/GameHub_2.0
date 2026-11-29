@@ -1440,7 +1440,6 @@ a.dash-stat:hover {
 .step-btn:hover { background: rgba(37, 99, 235, 0.08); }
 .dash[data-theme="dark"] .step-btn:hover { background: rgba(52, 211, 153, 0.12); }
 .step-btn:active { transform: scale(0.94); }
-.dur-sep { align-self: center; font-size: 22px; font-weight: 700; color: var(--d-faint); }
 .chip {
   border: 1px solid var(--d-border);
   background: var(--d-surface);

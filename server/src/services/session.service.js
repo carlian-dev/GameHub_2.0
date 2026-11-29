@@ -4,6 +4,7 @@
 import { ObjectId } from "mongodb";
 import { round2 } from "../utils/numbers.js";
 import { fnbTotalOf } from "../utils/billing.js";
+import { createReservationHoldStore } from "../utils/reservationHold.js";
 
 const RATE_FALLBACK = 140;
 const MIN_DURATION = 60;
@@ -58,6 +59,8 @@ export function sessionService({
   db,
 }) {
   const sessionsColl = db.collection("sessions");
+  // A guest form hold on a table is meaningless once staff occupy it.
+  const holdStore = createReservationHoldStore({ db });
   const tablesColl = db.collection("tables");
   const usersColl = db.collection("users");
   const reservationsColl = db.collection("reservations");
@@ -253,6 +256,7 @@ export function sessionService({
         { _id: oid },
         { $set: { status: "occupied" }, $inc: { version: 1 } }
       );
+      await holdStore.releaseAny(tableId);
       await activityLogs.insertOne({
         actorId,
         action: "session_start",

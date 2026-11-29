@@ -50,7 +50,11 @@ export class KeyedMutex {
       });
     });
 
-    this.queues.set(key, prev.then(() => ticket).catch(() => {}));
+    // Keep the exact promise queued so the last holder can delete the entry;
+    // comparing a freshly built promise never matched and leaked one entry
+    // per table/reservation key.
+    const next = prev.then(() => ticket).catch(() => {});
+    this.queues.set(key, next);
 
     try {
       await waiter;
@@ -61,7 +65,7 @@ export class KeyedMutex {
 
     return () => {
       release();
-      if (this.queues.get(key) === prev.then(() => ticket).catch(() => {})) {
+      if (this.queues.get(key) === next) {
         this.queues.delete(key);
       }
     };

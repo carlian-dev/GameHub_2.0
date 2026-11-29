@@ -16,6 +16,17 @@ import {
   twoFactorStatusView,
 } from "../views/index.js";
 
+// navigator.sendBeacon() sends text/plain, which express.text() leaves as a
+// string. Every other request arrives as an already-parsed object.
+function beaconBody(body) {
+  if (typeof body !== "string") return body || {};
+  try {
+    return JSON.parse(body);
+  } catch {
+    return {};
+  }
+}
+
 // -------- Tables --------
 export function tableController({ tableService }) {
   return {
@@ -85,7 +96,7 @@ export function tableController({ tableService }) {
     }),
 
     publicList: asyncHandler(async (req, res) => {
-      const result = await tableService.publicList();
+      const result = await tableService.publicList({ holdToken: req.query?.hold });
       res.status(200).json(result);
     }),
 
@@ -852,6 +863,25 @@ export function reservationController({ reservationService }) {
       const result = await reservationService.createReservation(
         req.body || {},
         req.ip
+      );
+      res.status(200).json(result);
+    }),
+
+    // Guest picks a table on the form: soft-lock it for other screens until
+    // the booking is sent, the guest leaves, or the lease expires.
+    hold: asyncHandler(async (req, res) => {
+      const result = await reservationService.holdTable(
+        req.body?.tableId,
+        req.body?.token
+      );
+      res.status(200).json(result);
+    }),
+
+    releaseHold: asyncHandler(async (req, res) => {
+      const body = beaconBody(req.body);
+      const result = await reservationService.releaseHold(
+        body.tableId,
+        body.token
       );
       res.status(200).json(result);
     }),

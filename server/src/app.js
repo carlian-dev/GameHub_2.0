@@ -42,6 +42,9 @@ app.use("/api", rateLimiters.api);
 
 // JSON only: the frontend always sends application/json.
 app.use(express.json({ limit: "2mb" }));
+// Exception: navigator.sendBeacon() cannot send application/json without a
+// preflight it cannot perform during unload, so hold releases arrive as text.
+app.use(express.text({ type: "text/plain", limit: "1kb" }));
 // Normalize missing bodies to {} so handlers can destructure safely.
 app.use((req, res, next) => {
   if (req.body == null) req.body = {};

@@ -16,6 +16,10 @@ export function registerPublicRoutes(router, { healthController, settingsControl
   // guessing of the reference + contact pair; it is per IP, so it must NOT be
   // mounted on the cashier list below.
   router.post("/reservations", rateLimiters.reservations, reservationController.create);
+  // Form hold: refreshed by the open form, so it must not use the `reservations`
+  // budget. The global `actions` limiter still blocks duplicate requests.
+  router.post("/reservations/holds", reservationController.hold);
+  router.post("/reservations/holds/release", reservationController.releaseHold);
   // Cashier dashboard reservation list (401 without a session). This is a
   // full reservations read, so it has its own per-user budget.
   router.get("/reservations", rateLimiters.staffLists, reservationController.list);

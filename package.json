@@ -9,7 +9,7 @@
   "dev:backend": "cd server && npm run dev",
     "dev:backend:php": "php -S localhost:8001 -t archive/Backend/public",
     "predev:frontend": "node scripts/free-port.js 5500",
-    "dev:frontend": "live-server Frontend --host=localhost --port=5500",
+    "dev:frontend": "node scripts/start-frontend.js",
     "seed": "cd server && npm run seed",
     "setup:settings": "cd server && npm run setup:settings",
     "setup:indexes": "cd server && npm run setup:indexes",

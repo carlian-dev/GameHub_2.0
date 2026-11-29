@@ -605,6 +605,16 @@ export function twoFactorController({ twoFactorService }) {
       const result = await twoFactorService.disable(user.id, code);
       res.status(200).json(twoFactorStatusView(result));
     }),
+
+    turnOn: asyncHandler(async (req, res) => {
+      const { code } = req.body || {};
+      if (!code) {
+        throw new HttpError(422, "enter the 6-digit code from your authenticator app");
+      }
+      const user = requireActor(req);
+      const result = await twoFactorService.turnOn(user.id, code);
+      res.status(200).json(twoFactorStatusView(result));
+    }),
   };
 }
 

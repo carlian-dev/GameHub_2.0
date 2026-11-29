@@ -408,14 +408,33 @@ export function twoFactorService({ userModel, db, encryptionKey }) {
       const devices = storedDevices(user.twoFactor);
       const device = devices.find((entry) => entry.id === String(deviceId || ""));
       if (!device) throw httpError(404, "authenticator device not found");
-      if (devices.length <= 1) {
-        throw httpError(
-          409,
-          "this is the only paired device — turn off two-factor authentication instead of removing it"
-        );
+
+      const readable = readableDevices(devices);
+      if (readable.length === 0) throw httpError(503, MISCONFIGURED_MESSAGE);
+      if (!matchingDevice(readable, String(code || "").trim())) {
+        throw httpError(422, "invalid authenticator code");
       }
 
-      await verifyStepUp(userId, code);
+      if (devices.length <= 1) {
+        if (user.twoFactor?.enabled === true) {
+          throw httpError(
+            409,
+            "this is the only paired device — turn off two-factor authentication instead of removing it"
+          );
+        }
+        // If 2FA is already off, allow clearing the last device completely.
+        await usersColl.updateOne(
+          { _id: user._id },
+          { $unset: { twoFactor: "", twoFactorPending: "" } }
+        );
+        await log(user._id, "two_factor_device_removed", {
+          deviceId: device.id,
+          label: device.label,
+          deviceCount: 0,
+        });
+        const updated = await findSuperAdmin(userId);
+        return statusPayload(updated);
+      }
 
       const res = await usersColl.updateOne(
         {
@@ -440,7 +459,7 @@ export function twoFactorService({ userModel, db, encryptionKey }) {
       return statusPayload(updated);
     },
 
-    /** Turn 2FA off for every device. Requires a valid current code. */
+    /** Turn 2FA off. Retains paired devices so it can be turned back on without re-enrolling. Requires a valid current code. */
     async disable(userId, code) {
       const user = await findSuperAdmin(userId);
       const devices = storedDevices(user.twoFactor);
@@ -449,15 +468,99 @@ export function twoFactorService({ userModel, db, encryptionKey }) {
       }
       const readable = readableDevices(devices);
       if (readable.length === 0) throw httpError(503, MISCONFIGURED_MESSAGE);
-      if (!matchingDevice(readable, code)) {
+      if (!matchingDevice(readable, String(code || "").trim())) {
         throw httpError(422, "invalid authenticator code");
       }
+      const existing = devices.map((d) => {
+        const { legacy, ...rest } = d;
+        return rest;
+      });
+      const twoFactor = {
+        ...user.twoFactor,
+        enabled: false,
+        devices: existing,
+      };
       await usersColl.updateOne(
         { _id: user._id },
-        { $unset: { twoFactor: "", twoFactorPending: "" } }
+        {
+          $set: {
+            "twoFactor.enabled": false,
+            "twoFactor.devices": existing,
+          },
+          $unset: { twoFactorPending: "" },
+        }
       );
-      await log(user._id, "two_factor_disabled", { deviceCount: devices.length });
-      return statusPayload({ twoFactor: undefined, twoFactorPending: undefined });
+      await log(user._id, "two_factor_disabled", { deviceCount: existing.length });
+      return statusPayload({ ...user, twoFactor, twoFactorPending: null });
+    },
+
+    /** Turn 2FA back on using an already-paired device. Requires a valid current code. */
+    async turnOn(userId, code) {
+      const user = await findSuperAdmin(userId);
+      const devices = storedDevices(user.twoFactor);
+      if (devices.length === 0) {
+        throw httpError(
+          409,
+          "no paired authenticator devices — set up an authenticator first"
+        );
+      }
+      if (user.twoFactor?.enabled === true) {
+        throw httpError(409, "two-factor authentication is already enabled");
+      }
+      const readable = readableDevices(devices);
+      if (readable.length === 0) throw httpError(503, MISCONFIGURED_MESSAGE);
+      const match = matchingDevice(readable, String(code || "").trim());
+      if (!match) {
+        throw httpError(422, "invalid authenticator code");
+      }
+      const now = new Date();
+      if (match.device.legacy) {
+        await usersColl.updateOne(
+          { _id: user._id },
+          {
+            $set: {
+              "twoFactor.enabled": true,
+              "twoFactor.lastUsedCounter": match.counter,
+              "twoFactor.lastUsedAt": now,
+            },
+            $unset: { twoFactorPending: "" },
+          }
+        );
+      } else {
+        const res = await usersColl.updateOne(
+          {
+            _id: user._id,
+            "twoFactor.devices.id": match.device.id,
+          },
+          {
+            $set: {
+              "twoFactor.enabled": true,
+              "twoFactor.devices.$.lastUsedCounter": match.counter,
+              "twoFactor.devices.$.lastUsedAt": now,
+              "twoFactor.lastUsedAt": now,
+            },
+            $unset: { twoFactorPending: "" },
+          }
+        );
+        if (res.modifiedCount === 0) {
+          await usersColl.updateOne(
+            { _id: user._id },
+            {
+              $set: {
+                "twoFactor.enabled": true,
+                "twoFactor.lastUsedAt": now,
+              },
+              $unset: { twoFactorPending: "" },
+            }
+          );
+        }
+      }
+      await log(user._id, "two_factor_enabled", {
+        deviceCount: devices.length,
+        reenabled: true,
+      });
+      const updated = await findSuperAdmin(userId);
+      return statusPayload(updated);
     },
 
     /** Safe status for the super-admin security panel (no secret material). */

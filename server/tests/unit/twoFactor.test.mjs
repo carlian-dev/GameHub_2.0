@@ -266,6 +266,18 @@ describe("super-admin multiple authenticator devices", () => {
                       twoFactorPending: undefined,
                     };
                   }
+                  if (update.$set?.["twoFactor.enabled"] !== undefined) {
+                    state.user = {
+                      ...state.user,
+                      twoFactor: {
+                        ...state.user.twoFactor,
+                        enabled: update.$set["twoFactor.enabled"],
+                        ...(update.$set["twoFactor.devices"]
+                          ? { devices: update.$set["twoFactor.devices"] }
+                          : {}),
+                      },
+                    };
+                  }
                   if (update.$pull?.["twoFactor.devices"]) {
                     const { id } = update.$pull["twoFactor.devices"];
                     state.user = {
@@ -278,7 +290,7 @@ describe("super-admin multiple authenticator devices", () => {
                       },
                     };
                   }
-                  if (update.$unset?.twoFactor) {
+                  if (update.$unset && "twoFactor" in update.$unset) {
                     state.user = {
                       ...state.user,
                       twoFactor: undefined,
@@ -332,8 +344,20 @@ describe("super-admin multiple authenticator devices", () => {
     );
     assert.deepEqual(status.devices.map((entry) => entry.label), ["Tablet"]);
 
-    // Turning 2FA off clears the remaining device.
+    // Turning 2FA off retains the paired device.
     status = await service.disable("super-1", generateTotp(secondSetup.secret));
+    assert.equal(status.enabled, false);
+    assert.equal(status.devices.length, 1);
+
+    // Turning 2FA back on re-enables it without setting up again.
+    status = await service.turnOn("super-1", generateTotp(secondSetup.secret));
+    assert.equal(status.enabled, true);
+    assert.equal(status.devices.length, 1);
+
+    // Turn 2FA off again, then remove the remaining device.
+    status = await service.disable("super-1", generateTotp(secondSetup.secret));
+    const tabletId = status.devices[0].id;
+    status = await service.removeDevice("super-1", tabletId, generateTotp(secondSetup.secret));
     assert.equal(status.enabled, false);
     assert.equal(status.devices.length, 0);
   });
@@ -364,5 +388,31 @@ describe("super-admin multiple authenticator devices", () => {
       generateTotp(PENDING_SECRET)
     );
     assert.equal(second.inserted.at(-1).action, "two_factor_device_added");
+  });
+
+  it("turnOn rejects when 2FA is already enabled", async () => {
+    const { service } = serviceFor({ user: multiDeviceUser() });
+    await assert.rejects(
+      () => service.turnOn("super-1", generateTotp(SECRET)),
+      (err) => err.status === 409 && /already enabled/i.test(err.message)
+    );
+  });
+
+  it("turnOn rejects when no devices are paired", async () => {
+    const { service } = serviceFor({ user: legacyUser({ twoFactor: null }) });
+    await assert.rejects(
+      () => service.turnOn("super-1", "123456"),
+      (err) => err.status === 409 && /no paired authenticator devices/i.test(err.message)
+    );
+  });
+
+  it("turnOn rejects an invalid code", async () => {
+    const user = multiDeviceUser();
+    user.twoFactor.enabled = false;
+    const { service } = serviceFor({ user });
+    await assert.rejects(
+      () => service.turnOn("super-1", "000000"),
+      (err) => err.status === 422 && /invalid authenticator code/i.test(err.message)
+    );
   });
 });

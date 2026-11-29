@@ -35,7 +35,7 @@
     tfaMsgEl.className = `security-msg${kind ? ` is-${kind}` : ""}`;
   }
 
-  function renderDevices(devices) {
+  function renderDevices(devices, enabled) {
     const list = document.getElementById("tfaDevices");
     if (!list) return;
     list.replaceChildren();
@@ -55,8 +55,9 @@
       info.appendChild(make("span", "", meta.join(" · ")));
       item.appendChild(info);
 
-      // The server refuses to remove the last device; hide the button too.
-      if (devices.length > 1) {
+      // When 2FA is on, the server refuses to remove the last device (turn off 2FA instead).
+      // When 2FA is off or more than 1 device exists, allow removing.
+      if (devices.length > 1 || !enabled) {
         const remove = make(
           "button",
           "btn btn-ghost security-danger security-device-remove",
@@ -81,7 +82,8 @@
   function renderSecurity(status) {
     const enabled = !!(status && status.enabled);
     const devices = Array.isArray(status && status.devices) ? status.devices : [];
-    paired = enabled;
+    const hasDevices = devices.length > 0;
+    paired = hasDevices;
     if (tfaStatus) {
       tfaStatus.textContent = enabled
         ? `${devices.length} device${devices.length === 1 ? "" : "s"}`
@@ -96,8 +98,13 @@
         ? ` Last used ${formatDate(status.lastUsedAt)}.`
         : "";
       if (!enabled) {
-        tfaNote.textContent =
-          "2FA is off. Pair an authenticator app before adding, replacing or clearing API keys. Sign-in does not require it.";
+        if (hasDevices) {
+          tfaNote.textContent =
+            `2FA is off. You have ${devices.length} paired device${devices.length === 1 ? "" : "s"} ready. Turn on 2FA to require a code when changing API keys.${enrolled}${used}`;
+        } else {
+          tfaNote.textContent =
+            "2FA is off. Pair an authenticator app before adding, replacing or clearing API keys. Sign-in does not require it.";
+        }
       } else if (devices.length === 1) {
         tfaNote.textContent =
           `1 authenticator device paired. A code from it is required when adding, replacing or clearing an API credential. Add a second device so a lost phone doesn’t lock you out.${enrolled}${used}`;
@@ -106,15 +113,21 @@
           `${devices.length} authenticator devices paired. A code from any of them is accepted when adding, replacing or clearing an API credential.${enrolled}${used}`;
       }
     }
-    renderDevices(enabled ? devices : []);
+    renderDevices(devices, enabled);
     if (tfaActions) tfaActions.hidden = false;
     if (tfaSetup) tfaSetup.hidden = true;
+
+    const turnOnBtn = document.getElementById("tfaTurnOn");
     const reenroll = document.getElementById("tfaReenroll");
     const disable = document.getElementById("tfaDisable");
+
+    if (turnOnBtn) {
+      turnOnBtn.hidden = !(hasDevices && !enabled);
+    }
     if (reenroll) {
       const limit = Number(status && status.deviceLimit) || 5;
-      const atLimit = enabled && devices.length >= limit;
-      reenroll.textContent = enabled ? "Add another device" : "Set up authenticator";
+      const atLimit = devices.length >= limit;
+      reenroll.textContent = hasDevices ? "Add another device" : "Set up authenticator";
       reenroll.hidden = atLimit;
     }
     if (disable) disable.hidden = !enabled;
@@ -230,7 +243,7 @@
   /** Remove one paired device. Any remaining device keeps working. */
   async function removeSecurityDevice(deviceId, label) {
     const entered = await dashPrompt(
-      `Enter the current 6-digit code to remove “${label}”. The other paired devices keep working.`,
+      `Enter the current 6-digit code to remove “${label}”.`,
       "6-digit code",
       "",
       "Remove authenticator device"
@@ -247,7 +260,9 @@
       renderSecurity(status);
       const left = Array.isArray(status.devices) ? status.devices.length : 0;
       setTfaMsg(
-        `Removed “${label}”. ${left} device${left === 1 ? "" : "s"} remain.`,
+        left > 0
+          ? `Removed “${label}”. ${left} device${left === 1 ? "" : "s"} remain.`
+          : `Removed “${label}”. No paired devices remain.`,
         "ok"
       );
       dashToast("Authenticator device removed.", "ok");
@@ -258,7 +273,7 @@
 
   async function disableSecurity() {
     const entered = await dashPrompt(
-      "Enter the current 6-digit code from any authenticator device. Turning 2FA off removes every paired device and blocks API key changes until you pair one again.",
+      "Enter the current 6-digit code from any authenticator device to turn 2FA off. Your paired devices will be kept so you can turn it back on anytime.",
       "6-digit code",
       "",
       "Turn off two-factor authentication"
@@ -275,7 +290,7 @@
     try {
       const status = await disableSuperAdminTwoFactor(code);
       renderSecurity(status);
-      setTfaMsg("2FA is off. Pair an authenticator before changing API keys.", "ok");
+      setTfaMsg("2FA is off. You can turn it back on anytime with your authenticator app.", "ok");
       dashToast("Two-factor authentication is off.", "ok");
     } catch (e) {
       setTfaMsg(e.message, "err");
@@ -284,6 +299,35 @@
     }
   }
 
+  async function turnOnSecurity() {
+    const entered = await dashPrompt(
+      "Enter the current 6-digit code from your authenticator app to turn on two-factor authentication.",
+      "6-digit code",
+      "",
+      "Turn on two-factor authentication"
+    );
+    if (entered === null) return;
+    const code = String(entered).replace(/\D/g, "");
+    if (code.length !== 6) {
+      setTfaMsg("Enter the current 6-digit code from your authenticator app.", "err");
+      return;
+    }
+    const btn = document.getElementById("tfaTurnOn");
+    if (btn) btn.disabled = true;
+    setTfaMsg("Turning on 2FA…");
+    try {
+      const status = await turnOnSuperAdminTwoFactor(code);
+      renderSecurity(status);
+      setTfaMsg("Two-factor authentication is on.", "ok");
+      dashToast("Two-factor authentication is on.", "ok");
+    } catch (e) {
+      setTfaMsg(e.message, "err");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  document.getElementById("tfaTurnOn")?.addEventListener("click", turnOnSecurity);
   document.getElementById("tfaReenroll")?.addEventListener("click", beginSecuritySetup);
   document.getElementById("tfaCancelSetup")?.addEventListener("click", cancelSecuritySetup);
   document.getElementById("tfaDisable")?.addEventListener("click", disableSecurity);

@@ -13,25 +13,21 @@ function setStartMsg(t, kind = "") {
   el.className = `dash-msg${kind ? " " + kind : ""}`;
 }
 
-/** Live summary under the duration stepper: "2h 0m · ends ~4:30 PM". */
+/** Live summary under the duration stepper: "2h · ends ~4:30 PM". */
 function updateStartSummary() {
   const box = document.getElementById("startSummary");
   if (!box) return;
   const hrs = Number(document.getElementById("startHours").value || 0);
-  const mins = Number(document.getElementById("startMins").value || 0);
-  const total = hrs * 60 + mins;
+  const total = hrs * 60;
   if (!(total >= 60 && total <= 1440)) {
     box.textContent = "Pick 1 hour – 24 h in whole hours (e.g. 2 hrs = 120 min).";
     return;
   }
   const ends = new Date(Date.now() + total * 60000)
     .toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  const bits = [];
-  if (hrs > 0) bits.push(`${hrs}h`);
-  if (mins > 0) bits.push(`${mins}m`);
   box.innerHTML = "";
   const strong = document.createElement("strong");
-  strong.textContent = bits.join(" ") || "0m";
+  strong.textContent = `${hrs}h`;
   box.appendChild(strong);
   box.append(` · ends ~${ends}`);
 }
@@ -238,13 +234,11 @@ document.querySelectorAll(".step-btn[data-target]").forEach((b) =>
     const input = document.getElementById(b.dataset.target);
     if (!input) return;
     const delta = Number(b.dataset.delta || 0);
-    const max = b.dataset.target === "startHours" ? 24 : 59;
-    const next = Math.min(max, Math.max(0, Number(input.value || 0) + delta));
+    const next = Math.min(24, Math.max(0, Number(input.value || 0) + delta));
     input.value = next;
     updateStartSummary();
   }));
-["startHours", "startMins"].forEach((id) =>
-  document.getElementById(id)?.addEventListener("input", updateStartSummary));
+document.getElementById("startHours")?.addEventListener("input", updateStartSummary);
 
 document.getElementById("startForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -254,8 +248,7 @@ document.getElementById("startForm")?.addEventListener("submit", async (e) => {
   const tableId = tableEl.value;
   const customer = customerEl.value.trim();
   const hrs = Number(document.getElementById("startHours").value || 0);
-  const mins = Number(document.getElementById("startMins").value || 0);
-  const total = hrs * 60 + mins;
+  const total = hrs * 60;
   dashFieldError(customerEl, false);
   if (!tableId) { setStartMsg("No available table to start on.", "err"); return; }
   if (customer === "") {

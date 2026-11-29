@@ -1,17 +1,13 @@
 // src/function/super-admin/integrations.js - super admin integration control.
 // Pair: integrations.html <-> /api/super-admin/settings/integrations.
-// Login protection lives on login-protection.html and authenticator devices on
-// security.html; this page only owns activation and API credentials.
+// Login protection lives on login-protection.html; the authenticator device
+// panel at the bottom of this page lives in security.js.
 // Guard: role=super_admin stays; admin/cashier go to their dashboards and
 // guests go to login. This role owns both the on/off switch and the credentials.
 // Credential values are always replaced blind: the API only returns masked hints.
 (function () {
-  // Older links pointed at #security / #loginProtection on this page. Forward
-  // them to the standalone pages instead of loading the wrong content.
-  if (location.hash === "#security") {
-    location.replace("./security.html");
-    return;
-  }
+  // Older links pointed at #loginProtection on this page. Forward them to the
+  // standalone page instead of loading the wrong content.
   if (location.hash === "#loginProtection") {
     location.replace("./login-protection.html");
     return;
@@ -159,22 +155,28 @@
   /**
    * Credential changes are step-up protected: the server requires a current
    * authenticator code, which cannot exist until an app is paired. Point the
-   * super admin at the Security page instead of letting the save fail with 409.
+   * super admin at the authenticator panel below instead of letting the save
+   * fail with 409.
    */
   function requireAuthenticator() {
     if (tfaPaired !== false) return true;
     dashToast(
-      "Pair an authenticator app on the Security page before changing API keys.",
+      "Pair an authenticator app in the Authenticator app (2FA) section below before changing API keys.",
       "err",
       { title: "Authenticator required", timeout: 7000 }
     );
+    document.getElementById("authenticator")?.scrollIntoView({
+      behavior: "smooth",
+      block: "start",
+    });
     return false;
   }
 
   /**
-   * The Security page owns pairing, but this page still needs the paired/not
-   * paired state so a credential edit can be stopped before the server 409s.
-   * A failed lookup leaves it null (unknown) and lets the server decide.
+   * The authenticator panel below owns pairing, but this page still needs the
+   * paired/not paired state so a credential edit can be stopped before the
+   * server 409s. A failed lookup leaves it null (unknown) and lets the server
+   * decide.
    */
   async function loadAuthenticatorState() {
     try {

@@ -5,6 +5,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createReservationLockManager } from "../../src/utils/reservationLock.js";
+import { createReservationHoldStore } from "../../src/utils/reservationHold.js";
 import { reservationModel as createReservationModel } from "../../src/models/reservation.model.js";
 import { reservationService } from "../../src/services/reservation.service.js";
 
@@ -32,6 +33,8 @@ describe("reservation locking — KeyedMutex & LockManager", () => {
       "task2-start",
       "task2-end",
     ]);
+    // The last holder removes the queue entry (no leak, isLocked is accurate).
+    assert.equal(await lockMgr.isLocked("table:1"), false);
   });
 
   it("allows locks on different resources to run in parallel", async () => {
@@ -84,6 +87,119 @@ describe("reservation locking — KeyedMutex & LockManager", () => {
     );
 
     await lockMgr.releaseLock(release);
+  });
+});
+
+describe("reservation locking — form holds (Ongoing reservation)", () => {
+  const TABLE = "507f1f77bcf86cd79943aa01";
+  const dbMock = { collection: () => ({ insertOne: async () => ({}) }) };
+  const tableModelMock = {
+    async findById() {
+      return { _id: TABLE, name: "Table 1", archived: false, status: "available" };
+    },
+  };
+  const bookingInput = (extra = {}) => ({
+    tableId: TABLE,
+    customerName: "Eve Adams",
+    customerEmail: "eve@example.com",
+    contactNumber: "09175555555",
+    startTime: new Date(Date.now() + 3600000).toISOString(),
+    durationMinutes: 60,
+    ...extra,
+  });
+
+  it("locks the table for other guests until it is released", async () => {
+    const store = createReservationHoldStore({ ttlMs: 5000 });
+    const first = await store.acquire(TABLE, "");
+    assert.ok(first.token);
+
+    await assert.rejects(
+      () => store.acquire(TABLE, "other-guest"),
+      (err) => err.status === 409
+    );
+
+    // The holder can refresh its own lease.
+    const extended = await store.acquire(TABLE, first.token);
+    assert.equal(extended.token, first.token);
+
+    await store.release(TABLE, first.token);
+    const next = await store.acquire(TABLE, "other-guest");
+    assert.equal(next.token, "other-guest");
+    await store.release(TABLE, "other-guest");
+  });
+
+  it("drops a hold regardless of owner when staff occupy the table", async () => {
+    const store = createReservationHoldStore();
+    await store.acquire(TABLE, "guest-token");
+    await store.releaseAny(TABLE);
+    assert.equal(await store.active(TABLE), null);
+
+    const next = await store.acquire(TABLE, "another-guest");
+    assert.equal(next.token, "another-guest");
+    await store.release(TABLE, "another-guest");
+  });
+
+  it("lets another guest take over once the lease expires", async () => {
+    const store = createReservationHoldStore({ ttlMs: 20 });
+    await store.acquire(TABLE, "slow-guest");
+    await new Promise((r) => setTimeout(r, 40));
+    const next = await store.acquire(TABLE, "next-guest");
+    assert.equal(next.token, "next-guest");
+    await store.release(TABLE, "next-guest");
+  });
+
+  it("rejects a booking while another guest holds the table, then frees it on success", async () => {
+    const store = createReservationHoldStore();
+    const lease = await store.acquire(TABLE, "");
+
+    const svc = reservationService({
+      reservationModel: {
+        async findOverlapping() {
+          return [];
+        },
+        async findByRef() {
+          return null;
+        },
+        async create() {
+          throw new Error("must not create while the table is held");
+        },
+      },
+      tableModel: tableModelMock,
+      db: dbMock,
+    });
+
+    await assert.rejects(
+      () => svc.createReservation(bookingInput()),
+      (err) => err.status === 409
+    );
+
+    let created = null;
+    const ownerSvc = reservationService({
+      reservationModel: {
+        async findOverlapping() {
+          return [];
+        },
+        async findByRef() {
+          return null;
+        },
+        async create(doc) {
+          created = doc;
+          return "res-hold-1";
+        },
+        async findById() {
+          return { _id: "res-hold-1", ...created };
+        },
+      },
+      tableModel: tableModelMock,
+      db: dbMock,
+    });
+
+    const result = await ownerSvc.createReservation(
+      bookingInput({ holdToken: lease.token })
+    );
+    assert.equal(result.ok, true);
+    // The booking owns the slot now, so the form hold is gone.
+    assert.equal(await store.active(TABLE), null);
   });
 });
 

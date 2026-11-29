@@ -14,6 +14,10 @@ Node/Express JSON API backed by MongoDB Atlas, and a dependency-free
 HTML/CSS/JS frontend. Express is the one and only backend; the former PHP
 backend was archived under `archive/Backend/` and is not used at runtime.
 
+## Preview
+
+![GameHub customer landing page: hero, live table availability, and location map](docs/screenshots/landing.png)
+
 ## Features (by delivery)
 
 * **Sprint 1 — Identity & staff administration.** Cashier self-registration
@@ -128,7 +132,7 @@ GameHub_2.0/
     src/function/shared/  Old health check
     .env / .env.example   Archived secrets (ignored) / old template
   Frontend/
-    index.html              Customer landing (hero, location map)
+    index.html              Customer landing (hero, live table availability, location map)
     login/index.html        Redirect so bare /login resolves
     src/function/auth/      Login, registration pages + logic
     src/function/admin/     Admin dashboard, staff, credentials, operations
@@ -151,17 +155,18 @@ GameHub_2.0/
 * The super administrator owns API integration activation and credentials on
   the API Integrations page
   (`/src/function/super-admin/integrations.html`); failed-login limits live on
-  the Login protection page and authenticator devices on the Security page.
+  the Login protection page, and authenticator devices in the Authenticator app
+  (2FA) section of the API Integrations page.
   Administrators can view
   integration state on Admin > Settings > API but cannot change credentials or
   toggle a service; the server rejects both. Super-admin sign-in is
   single-step; an authenticator app (TOTP) is only required to add, replace or
   clear an integration credential. Up to five devices can be paired at once
-  (Security page): each has its own secret and any one can approve a change, so
+  (API Integrations page): each has its own secret and any one can approve a change, so
   a backup phone keeps working if the first is lost. Remove a single device
   there. If every device is lost, run `npm run reset:2fa -- --email
   <super-admin email> --yes` from `server/` (dry run without `--yes`), reload
-  the Security page, and pair a new app — no old code is required. There is no
+  the API Integrations page, and pair a new app — no old code is required. There is no
   in-app bypass by design (see AGENTS.md).
 * There is no OTP or email-code step: cashier signup is invitation-only
   (the emailed invite link carries the token) and archiving is a one-step

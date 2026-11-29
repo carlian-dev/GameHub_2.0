@@ -81,6 +81,12 @@ async function main() {
       { expiresAt: 1 },
       { expireAfterSeconds: 0, name: "idx_reservation_locks_ttl" }
     );
+    // Form holds (server/src/utils/reservationHold.js). Reads also compare
+    // expiresAt; this index only stops expired leases piling up.
+    await db.collection("reservationHolds").createIndex(
+      { expiresAt: 1 },
+      { expireAfterSeconds: 0, name: "idx_reservation_holds_ttl" }
+    );
 
     // Optional active-session index: only create if no duplicates already exist.
     const sessions = db.collection("sessions");

@@ -121,6 +121,11 @@ async function performApiRequest(path, options = {}) {
   } = options;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // Global 9-ball loading bar (js/loading.js). Guarded so an old cached page
+  // without the loader still works.
+  const loading = window.GameHubLoading
+    ? window.GameHubLoading.begin(fetchOptions.method || "GET", path)
+    : null;
   try {
     const res = await fetch(`${API_BASE_URL}${path}`, {
       credentials: "include",
@@ -185,6 +190,7 @@ async function performApiRequest(path, options = {}) {
     throw e;
   } finally {
     clearTimeout(timer);
+    if (loading) loading.end();
   }
 }
 
@@ -248,9 +254,16 @@ function attachmentFilename(header) {
 }
 
 async function getHealth() {
-  const res = await fetch(`${API_BASE_URL}/api/health`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  const loading = window.GameHubLoading
+    ? window.GameHubLoading.begin("GET", "/api/health")
+    : null;
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/health`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  } finally {
+    if (loading) loading.end();
+  }
 }
 
 // --- Sprint by Carl: auth (JAM builds, PJ reuses) ---
@@ -569,8 +582,9 @@ async function cancelSession(id) {
 async function listCashierTables(status = "all") {
   return api(`/api/cashier/tables?status=${encodeURIComponent(status)}`);
 }
-async function listPublicTables() {
-  return api('/api/tables/availability');
+async function listPublicTables(holdToken = "") {
+  const qs = holdToken ? `?hold=${encodeURIComponent(holdToken)}` : "";
+  return api(`/api/tables/availability${qs}`);
 }
 // --- Sprint 5: F&B catalogue (AD-031/032/033, CA-026) ---
 async function listProducts({ status = "active", category = "", q = "" } = {}) {
@@ -696,6 +710,21 @@ async function createReservation(fields) {
   return api("/api/reservations", {
     method: "POST",
     body: JSON.stringify(fields),
+  });
+}
+// Soft-lock a table while the guest fills the form. Passing the same token
+// again extends it; another guest's active hold answers 409.
+async function holdReservationTable(tableId, token = "") {
+  return api("/api/reservations/holds", {
+    method: "POST",
+    body: JSON.stringify({ tableId, token }),
+  });
+}
+async function releaseReservationTable(tableId, token) {
+  return api("/api/reservations/holds/release", {
+    method: "POST",
+    body: JSON.stringify({ tableId, token }),
+    cooldownMs: 0,
   });
 }
 async function getReservation(ref, contact) {

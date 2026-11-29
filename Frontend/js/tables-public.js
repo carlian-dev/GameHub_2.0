@@ -62,12 +62,35 @@
     return `${base}?table=${encodeURIComponent(tableId)}#reserve`;
   }
 
+  // A table another guest is filling the form for right now is shown but not
+  // selectable; the guest who owns the hold keeps their own card usable.
+  function syncCard(card, t) {
+    const held = !!t.held && !t.mine;
+    const badge = card.querySelector(".table-badge");
+    const sub = card.querySelector(".table-sub");
+    const go = card.querySelector(".table-go span");
+    badge.textContent = held
+      ? "Ongoing reservation"
+      : t.mine
+        ? "Selected by you"
+        : "Available";
+    sub.textContent = held
+      ? "Someone is reserving this table right now"
+      : "Open now · tap to reserve";
+    if (go) go.textContent = held ? "In progress" : "Reserve";
+    card.classList.toggle("is-held", held);
+    card.disabled = held;
+    card.setAttribute(
+      "aria-label",
+      held ? `${t.name} — ongoing reservation` : `Reserve ${t.name} — available now`
+    );
+  }
+
   function buildCard(t, index) {
     const card = document.createElement("button");
     card.type = "button";
     card.className = "table-card";
     card.dataset.tableId = t.id;
-    card.setAttribute("aria-label", `Reserve ${t.name} — available now`);
     const top = document.createElement("div");
     top.className = "table-top";
     const dot = document.createElement("span");
@@ -108,6 +131,7 @@
     card.appendChild(sub);
     card.appendChild(art);
     card.appendChild(go);
+    syncCard(card, t);
     card.addEventListener("click", () => {
       const label = card.querySelector(".table-name")?.textContent || t.name;
       if (window.GameHubReserve && typeof window.GameHubReserve.open === "function") {
@@ -147,7 +171,7 @@
       const big = document.createElement("strong");
       big.textContent = "All tables are in play";
       const small = document.createElement("span");
-      small.textContent = "Check back shortly — this updates every 30 seconds.";
+      small.textContent = "Check back shortly — this updates every 10 seconds.";
       empty.appendChild(big);
       empty.appendChild(small);
       gridEl.appendChild(empty);
@@ -162,12 +186,18 @@
         seen.set(t.id, el);
       } else {
         el.querySelector(".table-name").textContent = t.name;
-        el.setAttribute("aria-label", `Reserve ${t.name} — available now`);
         el.classList.remove("is-entering");
+        syncCard(el, t);
       }
       gridEl.appendChild(el);
     });
-    fadeSwap(countEl, `${tables.length} table${tables.length === 1 ? "" : "s"} open now`);
+    const openCount = tables.filter((t) => !t.held || t.mine).length;
+    fadeSwap(
+      countEl,
+      openCount
+        ? `${openCount} table${openCount === 1 ? "" : "s"} open now`
+        : "Nothing open right now"
+    );
   }
 
   async function load(quiet = false) {
@@ -180,10 +210,12 @@
       errorEl.hidden = true;
     }
     try {
-      const { tables } = await listPublicTables();
+      // The hold token marks this guest's own held table as selectable.
+      const token = window.GameHubReserve?.holdToken?.() || "";
+      const { tables } = await listPublicTables(token);
       paint(tables || []);
       updatedEl.textContent =
-        `Updated ${new Date().toLocaleTimeString()} · auto-refresh 30s`;
+        `Updated ${new Date().toLocaleTimeString()} · auto-refresh 10s`;
       errorEl.hidden = true;
       setState("live", "Live");
       firstLoad = false;
@@ -212,5 +244,5 @@
   setInterval(() => {
     if (document.visibilityState !== "visible") return;
     load(true);
-  }, 30000);
+  }, 10000);
 })();

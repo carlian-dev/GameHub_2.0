@@ -1,10 +1,9 @@
 // src/function/super-admin/security.js - authenticator app (TOTP) devices.
-// Pair: security.html <-> /api/super-admin/2fa.
+// Panel at the bottom of integrations.html <-> /api/super-admin/2fa.
 // Sign-in stays single-step; a code from any paired device is the step-up
 // check for API credential changes. Pairing is multi-device (server limit 5)
 // and removing a device requires a current code.
 (function () {
-  const msg = document.getElementById("msg");
   const tfaStatus = document.getElementById("tfaStatus");
   const tfaNote = document.getElementById("tfaNote");
   const tfaActions = document.getElementById("tfaActions");
@@ -28,13 +27,6 @@
       year: "numeric", month: "short", day: "numeric",
       hour: "2-digit", minute: "2-digit",
     });
-  }
-
-  function setMsg(text, kind = "") {
-    if (!msg) return;
-    msg.hidden = !text;
-    msg.textContent = text || "";
-    msg.className = `dash-msg${kind ? ` ${kind}` : ""}`;
   }
 
   function setTfaMsg(text, kind = "") {
@@ -301,39 +293,6 @@
     if (e.currentTarget.value !== digits) e.currentTarget.value = digits;
   });
 
-  (async () => {
-    try {
-      const me = await getMe();
-      if (me.role !== "super_admin") {
-        location.href = staffHome(me.role);
-        return;
-      }
-      const displayName = me.displayName || me.email || me.username || "Super admin";
-      document.getElementById("who").textContent = displayName;
-      dashRenderAvatar("avatar", {
-        name: displayName,
-        avatarUrl: me.avatarUrl,
-        fallbackLetter: "S",
-      });
-      setMsg("");
-      await loadSecurity();
-    } catch (e) {
-      setMsg(`${e.message} - redirecting to login.`, "err");
-      setTimeout(() => {
-        location.href = "../auth/login.html";
-      }, 1400);
-    }
-  })();
-
-  const out = document.getElementById("out");
-  if (out) {
-    out.addEventListener("click", async () => {
-      try {
-        await logout();
-      } catch {
-        /* still leave */
-      }
-      location.href = "../auth/login.html";
-    });
-  }
+  // Auth guard, profile chip and logout are owned by integrations.js.
+  loadSecurity();
 })();

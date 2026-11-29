@@ -478,6 +478,12 @@ async function disableSuperAdminTwoFactor(code) {
     body: JSON.stringify({ code }),
   });
 }
+async function turnOnSuperAdminTwoFactor(code) {
+  return api("/api/super-admin/2fa/turn-on", {
+    method: "POST",
+    body: JSON.stringify({ code }),
+  });
+}
 
 // --- Cashier management (lists/updates/archives; invite IS the approval) ---
 async function listCashiers(status = "all", role = "cashier") {

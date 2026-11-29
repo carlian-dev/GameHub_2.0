@@ -9,7 +9,7 @@
 // cache (patchRow) and reconcile on response — success converges quietly +
 // toast, failure restores the snapshot + error toast. In-flight rows dim.
 // All strings are written with textContent (never interpolated into innerHTML).
-let tab = "all";
+let tab = "available";
 let lastRows = [];
 let lastSessions = [];
 function createSessionBar(startTime, endTime, plannedMinutes = 60) {

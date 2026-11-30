@@ -12,12 +12,19 @@ const CONTACT_RE = /^[0-9+\-\s()]{7,25}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DURATIONS = [60, 120, 180, 240, 300, 360, 480, 720, 1440];
 
+// A guest keeps their slot until start + grace minutes. After that the booking
+// is voided (no-show) and the table becomes bookable again by someone else.
+export const RESERVATION_GRACE_MINUTES = 30;
+const GRACE_MS = RESERVATION_GRACE_MINUTES * 60 * 1000;
+
 function throwErr(status, msg) {
   const e = new HttpError(status, msg);
   throw e;
 }
 
 function shape(doc) {
+  const startTime = doc.startTime instanceof Date ? doc.startTime : null;
+  const graceEndsAt = startTime ? new Date(startTime.getTime() + GRACE_MS) : null;
   return {
     ref: doc.ref,
     tableId: String(doc.tableId),
@@ -25,7 +32,7 @@ function shape(doc) {
     customerName: doc.customerName ?? "",
     customerEmail: doc.customerEmail ?? "",
     contactNumber: doc.contactNumber ?? "",
-    startTime: doc.startTime instanceof Date ? doc.startTime.toISOString() : null,
+    startTime: startTime ? startTime.toISOString() : null,
     endTime: doc.endTime instanceof Date ? doc.endTime.toISOString() : null,
     durationMinutes: doc.durationMinutes ?? 0,
     status: doc.status ?? "reserved",
@@ -37,7 +44,15 @@ function shape(doc) {
       doc.sessionEndsAt instanceof Date ? doc.sessionEndsAt.toISOString() : null,
     completedAt:
       doc.completedAt instanceof Date ? doc.completedAt.toISOString() : null,
+    expiredAt: doc.expiredAt instanceof Date ? doc.expiredAt.toISOString() : null,
     version: Number(doc.version || 1),
+    // No-show window, so the cashier page can show the deadline and countdown.
+    graceMinutes: RESERVATION_GRACE_MINUTES,
+    graceEndsAt: graceEndsAt ? graceEndsAt.toISOString() : null,
+    graceMinutesLeft: graceEndsAt
+      ? Math.floor((graceEndsAt.getTime() - Date.now()) / 60000)
+      : null,
+    graceExpired: graceEndsAt ? graceEndsAt.getTime() <= Date.now() : false,
   };
 }
 
@@ -66,6 +81,76 @@ export function reservationService({
   const activityLogs = db && typeof db.collection === "function" ? db.collection("activityLogs") : null;
   const internalLockManager = createReservationLockManager({ db });
   const holdStore = createReservationHoldStore({ db });
+
+  function isPastGrace(doc, now = new Date()) {
+    const startMs = doc && doc.startTime instanceof Date ? doc.startTime.getTime() : NaN;
+    return Number.isFinite(startMs) && now.getTime() > startMs + GRACE_MS;
+  }
+
+  function graceMessage() {
+    return (
+      `reservation expired — the guest did not arrive within ${RESERVATION_GRACE_MINUTES} ` +
+      "minutes, so the table slot was released for other reservations"
+    );
+  }
+
+  // The guest's slot has begun, so the approval window is over: a 2:00 AM
+  // booking cannot be accepted at 2:01 AM. Rejecting stays possible.
+  function hasStarted(doc, now = new Date()) {
+    const startMs = doc && doc.startTime instanceof Date ? doc.startTime.getTime() : NaN;
+    return Number.isFinite(startMs) && now.getTime() >= startMs;
+  }
+
+  function startedMessage() {
+    return (
+      "cannot accept — this reservation's start time has already passed; " +
+      "requests must be accepted before the guest's start time"
+    );
+  }
+
+  async function logExpired(entries, now) {
+    if (!activityLogs || !entries.length) return;
+    const rows = entries.map((doc) => ({
+      actorId: null,
+      action: "reservation_expire",
+      target: doc.ref,
+      at: now,
+      meta: { tableName: doc.tableName ?? "", previousStatus: doc.status ?? "" },
+    }));
+    try {
+      if (typeof activityLogs.insertMany === "function") await activityLogs.insertMany(rows);
+      else for (const row of rows) await activityLogs.insertOne(row);
+    } catch (_) { /* audit best-effort */ }
+  }
+
+  // Void no-shows so their slot stops blocking new bookings. This runs on the
+  // paths that read or claim reservations, so a table frees up even when no
+  // cashier has the reservation queue open.
+  async function expireNoShows(now = new Date()) {
+    if (!reservationModel || typeof reservationModel.expireNoShows !== "function") return [];
+    try {
+      const voided = await reservationModel.expireNoShows(
+        new Date(now.getTime() - GRACE_MS),
+        now
+      );
+      const rows = Array.isArray(voided) ? voided : [];
+      await logExpired(rows, now);
+      return rows;
+    } catch (e) {
+      // eslint-disable-next-line no-console
+      console.warn("[gamehub] reservation expiry sweep failed:", e && e.message ? e.message : e);
+      return [];
+    }
+  }
+
+  async function voidReservation(doc, now) {
+    await reservationModel.update(doc._id, {
+      status: "expired",
+      expiredAt: now,
+      updatedAt: now,
+    });
+    await logExpired([doc], now);
+  }
 
   // Use model locking if provided; fall back to internal lock manager.
   function withLock(resource, fn, options) {
@@ -161,6 +246,9 @@ export function reservationService({
     const end = new Date(start.getTime() + duration * 60 * 1000);
     // The form hold this guest took while typing (see holdTable below).
     const holdToken = String(input?.holdToken || "").trim();
+
+    // Release slots that no-shows are still holding before checking overlaps.
+    await expireNoShows();
 
     // Pessimistic lock on the requested table to prevent double-booking races.
     return await withLock(`table:${tableId}`, async () => {
@@ -306,6 +394,18 @@ export function reservationService({
       if (doc.status !== "reserved") throwErr(409, `reservation is ${doc.status}`);
 
       const now = new Date();
+      // The no-show window has passed: void it instead of approving a slot nobody kept.
+      if (nextStatus === "accepted" && isPastGrace(doc, now)) {
+        await voidReservation(doc, now);
+        throwErr(422, graceMessage());
+      }
+      // Approve before the guest's start time: once the clock reaches it the
+      // request can no longer be accepted (the grace sweep still voids it as a
+      // no-show if nobody acts). Nothing is written on this refusal.
+      if (nextStatus === "accepted" && hasStarted(doc, now)) {
+        throwErr(422, startedMessage());
+      }
+
       const set = { status: nextStatus, updatedAt: now };
       if (nextStatus === "accepted") set.acceptedAt = now;
       else set.rejectedAt = now;
@@ -355,6 +455,11 @@ export function reservationService({
       if (doc.status !== "accepted") throwErr(409, `reservation is ${doc.status}`);
       if (doc.endTime instanceof Date && doc.endTime.getTime() <= Date.now()) {
         throwErr(422, "reservation time has already ended");
+      }
+      // Grace window gone: the guest is a no-show, so free the slot and refuse.
+      if (isPastGrace(doc)) {
+        await voidReservation(doc, new Date());
+        throwErr(422, graceMessage());
       }
 
       // Legacy rows may have no durationMinutes; derive it from the slot.
@@ -441,6 +546,8 @@ export function reservationService({
   }
 
   async function listAll() {
+    // Keep the queue truthful: void no-shows before the cashier reads it.
+    await expireNoShows();
     const docs = await reservationModel.list({ status: { $ne: "archived" } });
     return { ok: true, reservations: (docs || []).map(shape) };
   }

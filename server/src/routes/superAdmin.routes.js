@@ -83,4 +83,10 @@ export function registerSuperAdminRoutes(
     rateLimiters.auth,
     twoFactorController.disable
   );
+  router.post(
+    "/super-admin/2fa/turn-on",
+    requireSuperAdmin,
+    rateLimiters.auth,
+    twoFactorController.turnOn
+  );
 }

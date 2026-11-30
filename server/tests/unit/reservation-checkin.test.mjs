@@ -160,6 +160,22 @@ describe("reservation check-in", () => {
     assert.equal(doc.status, "accepted");
   });
 
+  it("voids the booking when the guest misses the 30-minute grace window", async () => {
+    const { doc, svc } = makeEnv({
+      startTime: new Date(Date.now() - 40 * 60 * 1000),
+      endTime: new Date(Date.now() + 80 * 60 * 1000),
+    });
+
+    await assert.rejects(svc.checkIn(doc.ref, { id: "cashier-1" }), (err) => {
+      assert.equal(err.status, 422);
+      assert.match(err.message, /expired/i);
+      assert.match(err.message, /30/);
+      return true;
+    });
+    assert.equal(doc.status, "expired");
+    assert.ok(doc.expiredAt instanceof Date);
+  });
+
   it("derives the session length from legacy slots without durationMinutes", async () => {
     const { doc, calls, svc } = makeEnv({
       durationMinutes: undefined,

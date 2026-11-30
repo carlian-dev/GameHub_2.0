@@ -128,6 +128,11 @@
           <div class="field-hint" id="confirmHint" hidden></div>
         </label>
         <div class="recaptcha-slot" id="recaptchaSlot" data-recaptcha-theme="dark" hidden></div>
+        <label class="legal-consent" for="acceptPolicies">
+          <input id="acceptPolicies" type="checkbox" required data-terms-version="2026-11-30" data-privacy-version="2026-11-30" />
+          <span>I have read and agree to the <a href="../../../legal/terms.html" target="_blank" rel="noopener">Terms and Conditions</a> and <a href="../../../legal/privacy.html" target="_blank" rel="noopener">Privacy Policy</a>.</span>
+        </label>
+        <p class="legal-consent-error" id="policyError" role="alert" hidden>Please accept the Terms and Conditions and Privacy Policy to create your account.</p>
         <button id="go" type="submit" class="btn btn-solid btn-block">Create account</button>
       </form>
       <div id="msg" role="status"></div>

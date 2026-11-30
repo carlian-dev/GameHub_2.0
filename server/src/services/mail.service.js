@@ -60,6 +60,15 @@ export function reservationAcceptedMail(reservation = {}) {
   const end = fmtTime(reservation.endTime);
   const duration = durationLabel(reservation.durationMinutes);
   const contact = reservation.contactNumber || "—";
+  const graceMinutes = Number(reservation.graceMinutes || 30);
+  const startDate = asDate(reservation.startTime);
+  const graceEnd = startDate ? new Date(startDate.getTime() + graceMinutes * 60000) : null;
+  const graceTime = graceEnd ? fmtTime(graceEnd) : null;
+  const graceNote = graceTime
+    ? `Your table is held for ${graceMinutes} minutes after the start time. ` +
+      `If you have not arrived and checked in by ${graceTime}, the reservation is ` +
+      "voided and the table is released for other customers."
+    : "";
 
   const text = [
     `Hi ${customerName},`,
@@ -74,6 +83,7 @@ export function reservationAcceptedMail(reservation = {}) {
     `Contact: ${contact}`,
     "",
     "Please arrive about 10 minutes before your slot.",
+    ...(graceNote ? ["", graceNote] : []),
     "",
     ADDRESS,
     HOURS,
@@ -115,6 +125,10 @@ export function reservationAcceptedMail(reservation = {}) {
                   ${row("Contact", contact)}
                 </table>
                 <p style="margin:20px 0 0;font-size:14px;line-height:1.6;">Please arrive about 10 minutes before your slot.</p>
+                ${graceNote ? `<div style="background:#FCF6DE;border:1px solid rgba(138,106,12,0.25);border-radius:12px;padding:12px 16px;margin-top:16px;">
+                  <span style="display:block;color:#8A6A0C;font-size:11px;letter-spacing:1.4px;text-transform:uppercase;font-weight:700;">No-show policy</span>
+                  <p style="margin:6px 0 0;color:#5A4708;font-size:13px;line-height:1.6;">${esc(graceNote)}</p>
+                </div>` : ""}
               </td>
             </tr>
             <tr>

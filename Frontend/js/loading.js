@@ -1,7 +1,7 @@
 /* js/loading.js - global loading bar (the 9-ball rail).
    Purpose in plain words: every API call passes through js/api.js, which calls
    GameHubLoading.begin() and closing .end(). The bar shows while requests are in
-   flight, labels what is loading, and rolls a striped 9-ball along the rail.
+   flight, labels what is loading, and slides a striped 9-ball along the rail.
    Load this before api.js: it injects its own DOM + styles, so pages need no
    extra markup and no stylesheet link. Styling follows the Midnight Brass
    system (dark glass + brass/gold), works on the light public pages and the
@@ -13,6 +13,9 @@
 
   // Wait before showing, so a fast local response does not flash the bar.
   const SHOW_DELAY_MS = 140;
+  // Small pause after the last response before finishing, so chained calls
+  // (e.g. /api/me then the page's list) continue one run instead of blinking.
+  const EXIT_GRACE_MS = 180;
   const HIDE_FADE_MS = 240;
   const BALL_SIZE = 26;
 
@@ -32,26 +35,31 @@
     if (/^\/api\/reservations\/[^/]+\/cancel$/.test(p)) return "Cancelling your reservation";
     if (/^\/api\/reservations$/.test(p)) return m === "POST" ? "Booking your table" : "Loading reservations";
     if (/^\/api\/reservations\/[^/]+$/.test(p)) return "Checking your reservation";
+    if (/\/sessions\/[^/]+\/bill$/.test(p)) return "Loading the bill";
+    if (/\/sessions\/[^/]+\/orders/.test(p)) return "Updating the bill";
     if (/\/api\/tables\/availability$/.test(p)) return "Loading tables";
     if (/\/api\/rates$/.test(p)) return "Loading rates";
     if (/reports\/export/.test(p)) return "Preparing your CSV";
-    if (/reports/.test(p)) return "Crunching the numbers";
+    if (/reports/.test(p)) return "Preparing the report";
+    // [pattern, when loading, when saving]
     const phrase = [
-      [/(cashier|admin)\/reservations|reservation/i, "Updating reservations"],
-      [/invitations/, "Updating invitations"],
-      [/(admin|cashier)\/cashiers|\/cashiers\//, "Updating staff"],
-      [/(admin|cashier)\/tables/, "Updating tables"],
-      [/(admin|cashier)\/products/, "Updating the menu"],
-      [/(admin|cashier)\/sessions/, "Updating the session"],
-      [/transactions/, "Updating the bill"],
-      [/activity-logs/, "Loading activity"],
-      [/feature-access/, "Saving feature access"],
-      [/settings\/integrations/, "Updating integrations"],
-      [/login-protection/, "Saving login protection"],
-      [/2fa/, "Updating your authenticator"],
-      [/settings/, "Saving settings"],
+      [/(cashier|admin)\/reservations|reservation/i, "Loading reservations", "Updating reservations"],
+      [/invitations/, "Loading invitations", "Updating invitations"],
+      [/(admin|cashier)\/cashiers|\/cashiers\//, "Loading staff", "Updating staff"],
+      [/(admin|cashier)\/tables/, "Loading tables", "Updating tables"],
+      [/(admin|cashier)\/products/, "Loading the menu", "Saving the menu"],
+      [/(admin|cashier)\/sessions/, "Loading sessions", "Updating the session"],
+      [/transactions/, "Loading transactions", "Updating the bill"],
+      [/activity-logs/, "Loading activity", "Loading activity"],
+      [/feature-access/, "Loading feature access", "Saving feature access"],
+      [/settings\/integrations/, "Loading integrations", "Updating integrations"],
+      [/login-protection/, "Loading login protection", "Saving login protection"],
+      [/2fa/, "Loading your authenticator", "Updating your authenticator"],
+      [/settings/, "Loading settings", "Saving settings"],
     ];
-    for (const [re, text] of phrase) if (re.test(p)) return text;
+    for (const [re, loading, saving] of phrase) {
+      if (re.test(p)) return m === "GET" ? loading : saving;
+    }
     return m === "GET" ? "Loading" : "Saving";
   }
 
@@ -59,19 +67,84 @@
   const style = document.createElement("style");
   style.id = "gh-loading-style";
   style.textContent = `
-#gh-loading{position:fixed;inset:0 0 auto;z-index:2147483000;pointer-events:none;padding:12px 14px 0;font-family:system-ui,-apple-system,"Segoe UI",Arial,sans-serif;opacity:0;transform:translate3d(0,-8px,0);transition:opacity 180ms ease,transform 320ms cubic-bezier(.22,1,.36,1)}
-#gh-loading[hidden]{display:none}
-#gh-loading.is-on{opacity:1;transform:translate3d(0,0,0)}
-.gh-loading-rail{position:relative;height:3px;border-radius:999px;background:rgba(8,17,31,.3);box-shadow:inset 0 1px 2px rgba(2,6,14,.45),0 1px 0 rgba(247,242,230,.14)}
-.gh-loading-fill{position:absolute;inset:0;border-radius:inherit;background:linear-gradient(90deg,#9C7A20 0%,#E4C24A 45%,#FFE98F 100%);box-shadow:0 0 12px rgba(242,206,63,.55),0 0 2px rgba(255,233,143,.9);transform:scaleX(0);transform-origin:left center;will-change:transform}
-.gh-loading-ball{position:absolute;top:50%;left:0;width:26px;height:26px;margin-top:-13px;scale:.4;opacity:0;filter:drop-shadow(0 2px 3px rgba(2,6,14,.4));transition:scale 340ms cubic-bezier(.34,1.56,.64,1),opacity 160ms ease;will-change:transform}
-.gh-loading-ball svg{display:block;width:100%;height:100%}
-#gh-loading.is-on .gh-loading-ball{scale:1;opacity:1}
-.gh-loading-label{width:max-content;max-width:calc(100vw - 28px);margin:14px auto 0;padding:5px 12px 6px;border-radius:999px;background:rgba(8,17,31,.72);border:1px solid rgba(247,242,230,.16);color:#F7F2E6;font-size:11px;font-weight:600;letter-spacing:.02em;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;backdrop-filter:blur(14px) saturate(170%);-webkit-backdrop-filter:blur(14px) saturate(170%);box-shadow:0 8px 24px rgba(2,6,14,.3)}
-.gh-loading-label:empty{display:none}
-@media (prefers-reduced-motion:reduce){#gh-loading{transition:opacity 160ms ease;transform:none}}
-@media (prefers-reduced-transparency:reduce){.gh-loading-label{background:#08111F;backdrop-filter:none;-webkit-backdrop-filter:none}}
-@media (prefers-contrast:more){.gh-loading-label{background:#08111F;border-color:#F7F2E6}.gh-loading-rail{background:#08111F;box-shadow:none}}
+#gh-loading {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 2147483000;
+  padding: 12px 14px 0;
+  pointer-events: none;
+  font-family: system-ui, -apple-system, "Segoe UI", Arial, sans-serif;
+  opacity: 0;
+  transform: translate3d(0, -8px, 0);
+  transition: opacity 180ms ease, transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+#gh-loading[hidden] { display: none; }
+#gh-loading.is-on { opacity: 1; transform: translate3d(0, 0, 0); }
+.gh-loading-rail {
+  position: relative;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(8, 17, 31, 0.3);
+  box-shadow: inset 0 0 0 1px rgba(247, 242, 230, 0.08),
+              inset 0 1px 2px rgba(2, 6, 14, 0.45);
+}
+.gh-loading-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #9C7A20 0%, #E4C24A 45%, #FFE98F 100%);
+  box-shadow: 0 0 12px rgba(242, 206, 63, 0.55), 0 0 2px rgba(255, 233, 143, 0.9);
+  transform: scaleX(0);
+  transform-origin: left center;
+  will-change: transform;
+}
+.gh-loading-ball {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 26px;
+  height: 26px;
+  margin-top: -13px;
+  scale: 0.4;
+  opacity: 0;
+  filter: drop-shadow(0 2px 3px rgba(2, 6, 14, 0.4));
+  transition: scale 340ms cubic-bezier(0.34, 1.56, 0.64, 1), opacity 160ms ease;
+  will-change: transform;
+}
+.gh-loading-ball svg { display: block; width: 100%; height: 100%; }
+#gh-loading.is-on .gh-loading-ball { scale: 1; opacity: 1; }
+.gh-loading-label {
+  width: max-content;
+  max-width: calc(100vw - 28px);
+  margin: 14px auto 0;
+  padding: 5px 12px 6px;
+  border-radius: 999px;
+  background: rgba(8, 17, 31, 0.72);
+  border: 1px solid rgba(247, 242, 230, 0.16);
+  color: #F7F2E6;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  backdrop-filter: blur(14px) saturate(170%);
+  -webkit-backdrop-filter: blur(14px) saturate(170%);
+  box-shadow: 0 8px 24px rgba(2, 6, 14, 0.3);
+}
+.gh-loading-label:empty { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  #gh-loading { transition: opacity 160ms ease; transform: none; }
+  .gh-loading-ball { transition: none; scale: 1; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .gh-loading-label { background: #08111F; backdrop-filter: none; -webkit-backdrop-filter: none; }
+}
+@media (prefers-contrast: more) {
+  .gh-loading-label { background: #08111F; border-color: #F7F2E6; }
+  .gh-loading-rail { background: #08111F; box-shadow: none; }
+}
 `;
   document.head.appendChild(style);
 
@@ -130,6 +203,7 @@
   let railWidth = 0;
   let queuedLabel = ""; // phrase chosen for this run
   let showTimer = 0;
+  let exitTimer = 0;
   let hideTimer = 0;
   let frame = 0;
   let lastTs = 0;
@@ -180,12 +254,15 @@
     target = 0.9;
     lastTs = 0;
     wrap.hidden = false;
-    label.textContent = queuedLabel ? queuedLabel + "\u2026" : "";
+    label.textContent = "";
     measure();
     paint();
     // Flush the hidden -> shown state so the enter transition runs.
     void wrap.offsetWidth;
     wrap.classList.add("is-on");
+    // Set the live-region text after the region is visible so screen readers
+    // announce the status.
+    label.textContent = queuedLabel ? queuedLabel + "\u2026" : "";
     startFrame();
   }
 
@@ -196,6 +273,7 @@
 
   function hide() {
     hideTimer = 0;
+    cancelExit();
     if (active > 0) return;
     visible = false;
     exiting = false;
@@ -215,8 +293,15 @@
     return true;
   }
 
+  function cancelExit() {
+    if (!exitTimer) return;
+    clearTimeout(exitTimer);
+    exitTimer = 0;
+  }
+
   function begin(method, path) {
     active += 1;
+    cancelExit();
     const restarting = cancelHide();
     if (restarting) {
       // A new run began during the exit fade: rack the ball again rather than
@@ -230,7 +315,7 @@
       startFrame();
     } else if (visible) {
       exiting = false;
-      target = Math.max(target, 0.9);
+      target = Math.max(progress, 0.9);
       startFrame();
     } else if (!showTimer) {
       queuedLabel = statusFor(method, path);
@@ -250,13 +335,15 @@
           queuedLabel = "";
           return;
         }
-        if (!visible) return;
-        exitRun();
+        if (!visible || exitTimer) return;
+        exitTimer = setTimeout(exitRun, EXIT_GRACE_MS);
       },
     };
   }
 
   function exitRun() {
+    exitTimer = 0;
+    if (active > 0 || !visible) return;
     exiting = true;
     target = 1;
     startFrame();
@@ -268,10 +355,7 @@
     paint();
   });
 
-  window.GameHubLoading = {
-    begin: begin,
-    // Exposed for one-off UI (e.g. a page that wants the same bar around its
-    // own non-fetch work): var run = GameHubLoading.begin(...); run.end().
-    statusFor: statusFor,
-  };
+  // One-off UI can reuse the same bar around its own non-fetch work:
+  // var run = GameHubLoading.begin("POST", "/api/anything"); run.end();
+  window.GameHubLoading = { begin: begin };
 })();

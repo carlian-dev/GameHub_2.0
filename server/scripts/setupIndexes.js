@@ -7,6 +7,7 @@
 //   products unique nameKey + {archived, category, name} menu read,
 //   sessions {tableId:1} unique partial {status:"active"} (optional, duplicate-checked),
 //   sessions {status:1, endTime:1} for the auto-end sweeper,
+//   reservations {status:1, startTime:1} for the no-show sweep,
 //   activityLogs {at:-1} for the admin activity viewer.
 import dotenv from "dotenv";
 import path from "node:path";
@@ -72,6 +73,11 @@ async function main() {
     await db.collection("sessions").createIndex(
       { status: 1, endTime: 1 },
       { name: "idx_sessions_status_endTime" }
+    );
+    // No-show sweep: pending/accepted reservations older than the grace window.
+    await db.collection("reservations").createIndex(
+      { status: 1, startTime: 1 },
+      { name: "idx_reservations_status_startTime" }
     );
     await db.collection("activityLogs").createIndex(
       { at: -1 },

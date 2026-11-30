@@ -10,12 +10,11 @@ export function userModel({ db }) {
 
   return {
     async findByEmail(email) {
-      return await coll.findOne({ email: String(email).toLowerCase() });
+      return await coll.findOne({ email: String(email).trim().toLowerCase() });
     },
     async findByUsername(username) {
       return await coll.findOne({
-        username: String(username).toLowerCase(),
-        role: "cashier",
+        username: String(username).trim().toLowerCase(),
       });
     },
     async findByResetTokenHash(tokenHash) {

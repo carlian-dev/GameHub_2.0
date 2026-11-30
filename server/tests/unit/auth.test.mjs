@@ -11,7 +11,11 @@ import bcrypt from "bcryptjs";
 process.env.JWT_SECRET = process.env.JWT_SECRET || "unit-test-jwt-secret";
 
 const { superAdminScope } = await import("../../src/middleware/auth.js");
-const { authService } = await import("../../src/services/auth.service.js");
+const {
+  authService,
+  TERMS_AND_CONDITIONS_VERSION,
+  PRIVACY_POLICY_VERSION,
+} = await import("../../src/services/auth.service.js");
 const { signAuthToken, verifyAuthToken } = await import(
   "../../src/utils/authToken.js"
 );
@@ -85,8 +89,14 @@ describe("superAdminScope", () => {
 function serviceFor(user, calls = {}) {
   return authService({
     userModel: {
-      findByEmail: async () => user,
-      findByUsername: async () => null,
+      findByEmail: async (email) => {
+        const clean = String(email).trim().toLowerCase();
+        return (user && user.email?.toLowerCase() === clean) ? user : null;
+      },
+      findByUsername: async (username) => {
+        const clean = String(username).trim().toLowerCase();
+        return (user && user.username?.toLowerCase() === clean) ? user : null;
+      },
       findById: async () => user,
     },
     settingsModel: {},
@@ -130,6 +140,34 @@ describe("stateless JWT sign-in", () => {
     assert.equal(claims.role, "super_admin");
     assert.equal(claims.ver, 0);
     assert.ok(claims.exp > claims.iat);
+  });
+
+  it("allows co-admin login by username and email with whitespace tolerance", async () => {
+    const passwordHash = await bcrypt.hash("AdminSecret123!", 4);
+    const coAdmin = {
+      _id: USER_ID,
+      username: "carl.admin",
+      email: "carl.admin@gamehub.local",
+      passwordHash,
+      role: "admin",
+      status: "active",
+    };
+
+    // Login with username
+    const resUsername = await serviceFor(coAdmin).login({
+      identifier: " carl.admin ",
+      password: "AdminSecret123!",
+    });
+    assert.equal(resUsername.user.role, "admin");
+    assert.equal(resUsername.user.username, "carl.admin");
+
+    // Login with email
+    const resEmail = await serviceFor(coAdmin).login({
+      identifier: " carl.admin@gamehub.local ",
+      password: "AdminSecret123!",
+    });
+    assert.equal(resEmail.user.role, "admin");
+    assert.equal(resEmail.user.email, "carl.admin@gamehub.local");
   });
 
   it("signs the tokenVersion so a logout can invalidate old tokens", () => {
@@ -198,6 +236,11 @@ describe("stateless JWT sign-in", () => {
 
 describe("cashier registration security (username & password)", () => {
   const token = "invite-token-1234567890abcdef1234567890abcdef";
+  const policyAcceptance = {
+    acceptedPolicies: true,
+    termsVersion: TERMS_AND_CONDITIONS_VERSION,
+    privacyVersion: PRIVACY_POLICY_VERSION,
+  };
   const validInvite = {
     _id: "inv-1",
     email: "cashier@example.com",
@@ -242,6 +285,7 @@ describe("cashier registration security (username & password)", () => {
     await assert.rejects(
       () =>
         svc.register({
+          ...policyAcceptance,
           token,
           firstName: "Juan",
           lastName: "Dela Cruz",
@@ -256,6 +300,7 @@ describe("cashier registration security (username & password)", () => {
     await assert.rejects(
       () =>
         svc.register({
+          ...policyAcceptance,
           token,
           firstName: "Juan",
           lastName: "Dela Cruz",
@@ -274,6 +319,7 @@ describe("cashier registration security (username & password)", () => {
     await assert.rejects(
       () =>
         svc.register({
+          ...policyAcceptance,
           token,
           firstName: "Juan",
           lastName: "Dela Cruz",
@@ -288,6 +334,7 @@ describe("cashier registration security (username & password)", () => {
     await assert.rejects(
       () =>
         svc.register({
+          ...policyAcceptance,
           token,
           firstName: "Juan",
           lastName: "Dela Cruz",
@@ -303,6 +350,7 @@ describe("cashier registration security (username & password)", () => {
     const { svc, users } = regService();
 
     const res = await svc.register({
+      ...policyAcceptance,
       token,
       firstName: "Juan",
       lastName: "Dela Cruz",
@@ -316,6 +364,35 @@ describe("cashier registration security (username & password)", () => {
     assert.equal(users.length, 1);
     assert.equal(users[0].username, "juan.cashier");
     assert.equal(users[0].role, "cashier");
+    assert.deepEqual(users[0].legalAcceptance, {
+      termsVersion: TERMS_AND_CONDITIONS_VERSION,
+      privacyVersion: PRIVACY_POLICY_VERSION,
+      acceptedAt: users[0].legalAcceptance.acceptedAt,
+    });
+    assert.ok(users[0].legalAcceptance.acceptedAt instanceof Date);
+  });
+
+  it("requires explicit acceptance of the current policy versions", async () => {
+    const { svc, users } = regService();
+    const validRegistration = {
+      token,
+      firstName: "Juan",
+      lastName: "Dela Cruz",
+      email: "cashier@example.com",
+      username: "juan.cashier",
+      password: "StrongPass#2026",
+      ...policyAcceptance,
+    };
+
+    await assert.rejects(
+      () => svc.register({ ...validRegistration, acceptedPolicies: false }),
+      (err) => err.status === 422 && /accept the current Terms and Conditions/i.test(err.message)
+    );
+    await assert.rejects(
+      () => svc.register({ ...validRegistration, termsVersion: "outdated" }),
+      (err) => err.status === 422 && /accept the current Terms and Conditions/i.test(err.message)
+    );
+    assert.equal(users.length, 0);
   });
 
   it("accepts valid co-admin registration when invitation has admin role", async () => {
@@ -331,6 +408,7 @@ describe("cashier registration security (username & password)", () => {
     const { svc, users, logs } = regService(null, adminInvite);
 
     const res = await svc.register({
+      ...policyAcceptance,
       token,
       firstName: "Maria",
       lastName: "Santos",
@@ -345,6 +423,12 @@ describe("cashier registration security (username & password)", () => {
     assert.equal(users[0].username, "maria.admin");
     assert.equal(users[0].role, "admin");
     assert.equal(users[0].status, "active");
+    assert.deepEqual(users[0].legalAcceptance, {
+      termsVersion: TERMS_AND_CONDITIONS_VERSION,
+      privacyVersion: PRIVACY_POLICY_VERSION,
+      acceptedAt: users[0].legalAcceptance.acceptedAt,
+    });
+    assert.ok(users[0].legalAcceptance.acceptedAt instanceof Date);
 
     const approvalLog = logs.find((l) => l.action === "approve_admin");
     assert.ok(approvalLog, "should log approve_admin");

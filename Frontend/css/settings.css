@@ -271,7 +271,28 @@
   line-height: 1.55;
   color: var(--d-muted);
 }
+.api-reset-actions { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
 .api-reset-btn { flex-shrink: 0; }
+.api-reset-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--d-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.api-reset-spinner {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  border: 2px solid var(--d-border);
+  border-top-color: var(--d-primary);
+  border-radius: 50%;
+  animation: dspin 0.8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .api-reset-spinner { animation: none; }
+}
 .api-card {
   display: flex;
   flex-direction: column;
@@ -706,12 +727,14 @@
     flex-direction: column;
     align-items: flex-start;
   }
+  .api-reset-actions { flex-wrap: wrap; }
   .security-setup { grid-template-columns: 1fr; }
   .security-qr img { width: 170px; height: 170px; }
 }
 @media (max-width: 560px) {
   .settings-profile { padding: 20px 18px; }
-  .settings-ident { gap: 12px; }
+  .settings-ident { gap: 12px; flex-wrap: wrap; }
+  .settings-ident-actions { width: 100%; margin-left: 0; }
   .settings-avatar { width: 52px; height: 52px; font-size: 22px; }
   .settings-field {
     grid-template-columns: 1fr;

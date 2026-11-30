@@ -194,6 +194,7 @@
    * credential change.
    */
   const resetBtn = document.getElementById("resetDefaults");
+  const resetLoading = document.getElementById("resetLoading");
 
   async function resetDefaults() {
     if (!requireAuthenticator()) return;
@@ -207,8 +208,9 @@
 
     if (resetBtn) {
       resetBtn.disabled = true;
-      resetBtn.textContent = "Restoring…";
+      resetBtn.setAttribute("aria-busy", "true");
     }
+    if (resetLoading) resetLoading.hidden = false;
     setMsg("");
     try {
       const res = await resetSuperAdminIntegrations(code);
@@ -238,8 +240,9 @@
     } finally {
       if (resetBtn) {
         resetBtn.disabled = false;
-        resetBtn.textContent = "Restore defaults";
+        resetBtn.removeAttribute("aria-busy");
       }
+      if (resetLoading) resetLoading.hidden = true;
     }
   }
 

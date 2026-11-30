@@ -5,6 +5,7 @@
 // and removing a device requires a current code.
 (function () {
   const tfaStatus = document.getElementById("tfaStatus");
+  const tfaToggle = document.getElementById("tfaToggle");
   const tfaNote = document.getElementById("tfaNote");
   const tfaActions = document.getElementById("tfaActions");
   const tfaSetup = document.getElementById("tfaSetup");
@@ -35,7 +36,7 @@
     tfaMsgEl.className = `security-msg${kind ? ` is-${kind}` : ""}`;
   }
 
-  function renderDevices(devices) {
+  function renderDevices(devices, enabled) {
     const list = document.getElementById("tfaDevices");
     if (!list) return;
     list.replaceChildren();
@@ -55,8 +56,9 @@
       info.appendChild(make("span", "", meta.join(" · ")));
       item.appendChild(info);
 
-      // The server refuses to remove the last device; hide the button too.
-      if (devices.length > 1) {
+      // When 2FA is on, the server refuses to remove the last device (turn off 2FA instead).
+      // When 2FA is off or more than 1 device exists, allow removing.
+      if (devices.length > 1 || !enabled) {
         const remove = make(
           "button",
           "btn btn-ghost security-danger security-device-remove",
@@ -81,7 +83,8 @@
   function renderSecurity(status) {
     const enabled = !!(status && status.enabled);
     const devices = Array.isArray(status && status.devices) ? status.devices : [];
-    paired = enabled;
+    const hasDevices = devices.length > 0;
+    paired = hasDevices;
     if (tfaStatus) {
       tfaStatus.textContent = enabled
         ? `${devices.length} device${devices.length === 1 ? "" : "s"}`
@@ -96,8 +99,13 @@
         ? ` Last used ${formatDate(status.lastUsedAt)}.`
         : "";
       if (!enabled) {
-        tfaNote.textContent =
-          "2FA is off. Pair an authenticator app before adding, replacing or clearing API keys. Sign-in does not require it.";
+        if (hasDevices) {
+          tfaNote.textContent =
+            `2FA is off. You have ${devices.length} paired device${devices.length === 1 ? "" : "s"} ready. Turn on 2FA to require a code when changing API keys.${enrolled}${used}`;
+        } else {
+          tfaNote.textContent =
+            "2FA is off. Pair an authenticator app before adding, replacing or clearing API keys. Sign-in does not require it.";
+        }
       } else if (devices.length === 1) {
         tfaNote.textContent =
           `1 authenticator device paired. A code from it is required when adding, replacing or clearing an API credential. Add a second device so a lost phone doesn’t lock you out.${enrolled}${used}`;
@@ -106,18 +114,22 @@
           `${devices.length} authenticator devices paired. A code from any of them is accepted when adding, replacing or clearing an API credential.${enrolled}${used}`;
       }
     }
-    renderDevices(enabled ? devices : []);
-    if (tfaActions) tfaActions.hidden = false;
+    renderDevices(devices, enabled);
+    if (tfaActions) tfaActions.hidden = true;
     if (tfaSetup) tfaSetup.hidden = true;
+
     const reenroll = document.getElementById("tfaReenroll");
-    const disable = document.getElementById("tfaDisable");
+    if (tfaToggle) {
+      tfaToggle.disabled = false;
+      tfaToggle.setAttribute("aria-checked", enabled ? "true" : "false");
+    }
     if (reenroll) {
       const limit = Number(status && status.deviceLimit) || 5;
-      const atLimit = enabled && devices.length >= limit;
-      reenroll.textContent = enabled ? "Add another device" : "Set up authenticator";
-      reenroll.hidden = atLimit;
+      const atLimit = devices.length >= limit;
+      reenroll.textContent = "Add another device";
+      reenroll.hidden = !hasDevices || atLimit;
+      if (tfaActions) tfaActions.hidden = reenroll.hidden;
     }
-    if (disable) disable.hidden = !enabled;
   }
 
   async function loadSecurity() {
@@ -129,46 +141,50 @@
         tfaStatus.textContent = "Unavailable";
         tfaStatus.className = "settings-badge is-declined";
       }
+      if (tfaToggle) tfaToggle.disabled = true;
       setTfaMsg(e.message, "err");
     }
   }
 
   async function beginSecuritySetup() {
-    let code = "";
-    if (paired) {
-      const entered = await dashPrompt(
-        "Enter the current 6-digit code from an already-paired device before adding another one.",
-        "6-digit code",
-        "",
-        "Add authenticator device"
-      );
-      if (entered === null) return;
-      code = String(entered).replace(/\D/g, "");
-      if (code.length !== 6) {
-        setTfaMsg("Enter the current 6-digit code from an already-paired device.", "err");
-        return;
-      }
-    }
-    const enteredLabel = await dashPrompt(
-      paired
-        ? "Name this device so you can tell it apart later (for example “Pixel 9” or “Office tablet”)."
-        : "Name this device so you can tell it apart later. Optional — leave blank for “Primary device”.",
-      "Device name",
-      "",
-      paired ? "Add authenticator device" : "Set up authenticator"
-    );
-    if (enteredLabel === null) return;
-    const label = String(enteredLabel).trim().slice(0, 40);
-
     const btn = document.getElementById("tfaReenroll");
+    if (tfaToggle) tfaToggle.disabled = true;
     if (btn) btn.disabled = true;
-    setTfaMsg("Preparing your QR code…");
+    let setupOpen = false;
+    let code = "";
     try {
+      if (paired) {
+        const entered = await dashPrompt(
+          "Enter the current 6-digit code from an already-paired device before adding another one.",
+          "6-digit code",
+          "",
+          "Add authenticator device"
+        );
+        if (entered === null) return;
+        code = String(entered).replace(/\D/g, "");
+        if (code.length !== 6) {
+          setTfaMsg("Enter the current 6-digit code from an already-paired device.", "err");
+          return;
+        }
+      }
+      const enteredLabel = await dashPrompt(
+        paired
+          ? "Name this device so you can tell it apart later (for example “Pixel 9” or “Office tablet”)."
+          : "Name this device so you can tell it apart later. Optional — leave blank for “Primary device”.",
+        "Device name",
+        "",
+        paired ? "Add authenticator device" : "Set up authenticator"
+      );
+      if (enteredLabel === null) return;
+      const label = String(enteredLabel).trim().slice(0, 40);
+
+      setTfaMsg("Preparing your QR code…");
       const data = await setupSuperAdminTwoFactor(code, label);
       document.getElementById("tfaSetupQr").src = data.qrDataUrl;
       document.getElementById("tfaSetupSecret").textContent =
         String(data.secret || "").match(/.{1,4}/g)?.join(" ") || data.secret;
       tfaSetup.hidden = false;
+      setupOpen = true;
       tfaActions.hidden = true;
       tfaSetupCode.value = "";
       setTfaMsg(
@@ -184,12 +200,14 @@
       setTfaMsg(e.message, "err");
     } finally {
       if (btn) btn.disabled = false;
+      if (tfaToggle && !setupOpen) tfaToggle.disabled = false;
     }
   }
 
   function cancelSecuritySetup() {
     if (tfaSetup) tfaSetup.hidden = true;
-    if (tfaActions) tfaActions.hidden = false;
+    if (tfaActions) tfaActions.hidden = !paired;
+    if (tfaToggle) tfaToggle.disabled = false;
     setTfaMsg("");
   }
 
@@ -230,7 +248,7 @@
   /** Remove one paired device. Any remaining device keeps working. */
   async function removeSecurityDevice(deviceId, label) {
     const entered = await dashPrompt(
-      `Enter the current 6-digit code to remove “${label}”. The other paired devices keep working.`,
+      `Enter the current 6-digit code to remove “${label}”.`,
       "6-digit code",
       "",
       "Remove authenticator device"
@@ -247,7 +265,9 @@
       renderSecurity(status);
       const left = Array.isArray(status.devices) ? status.devices.length : 0;
       setTfaMsg(
-        `Removed “${label}”. ${left} device${left === 1 ? "" : "s"} remain.`,
+        left > 0
+          ? `Removed “${label}”. ${left} device${left === 1 ? "" : "s"} remain.`
+          : `Removed “${label}”. No paired devices remain.`,
         "ok"
       );
       dashToast("Authenticator device removed.", "ok");
@@ -258,7 +278,7 @@
 
   async function disableSecurity() {
     const entered = await dashPrompt(
-      "Enter the current 6-digit code from any authenticator device. Turning 2FA off removes every paired device and blocks API key changes until you pair one again.",
+      "Enter the current 6-digit code from any authenticator device to turn 2FA off. Your paired devices will be kept so you can turn it back on anytime.",
       "6-digit code",
       "",
       "Turn off two-factor authentication"
@@ -269,13 +289,13 @@
       setTfaMsg("Enter the current 6-digit code to turn 2FA off.", "err");
       return;
     }
-    const btn = document.getElementById("tfaDisable");
+    const btn = tfaToggle;
     if (btn) btn.disabled = true;
     setTfaMsg("Turning off 2FA…");
     try {
       const status = await disableSuperAdminTwoFactor(code);
       renderSecurity(status);
-      setTfaMsg("2FA is off. Pair an authenticator before changing API keys.", "ok");
+      setTfaMsg("2FA is off. You can turn it back on anytime with your authenticator app.", "ok");
       dashToast("Two-factor authentication is off.", "ok");
     } catch (e) {
       setTfaMsg(e.message, "err");
@@ -284,9 +304,54 @@
     }
   }
 
+  async function turnOnSecurity() {
+    const entered = await dashPrompt(
+      "Enter the current 6-digit code from your authenticator app to turn on two-factor authentication.",
+      "6-digit code",
+      "",
+      "Turn on two-factor authentication"
+    );
+    if (entered === null) return;
+    const code = String(entered).replace(/\D/g, "");
+    if (code.length !== 6) {
+      setTfaMsg("Enter the current 6-digit code from your authenticator app.", "err");
+      return;
+    }
+    const btn = tfaToggle;
+    if (btn) btn.disabled = true;
+    setTfaMsg("Turning on 2FA…");
+    try {
+      const status = await turnOnSuperAdminTwoFactor(code);
+      renderSecurity(status);
+      setTfaMsg("Two-factor authentication is on.", "ok");
+      dashToast("Two-factor authentication is on.", "ok");
+    } catch (e) {
+      setTfaMsg(e.message, "err");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function toggleSecurity() {
+    if (!tfaToggle || tfaToggle.disabled) return;
+    const enabled = tfaToggle.getAttribute("aria-checked") === "true";
+    if (enabled) {
+      const ok = await dashConfirm(
+        "Turn off two-factor authentication? API credential changes will no longer require an authenticator code. Your paired devices will be kept.",
+        "Turn off 2FA?"
+      );
+      if (!ok) return;
+      await disableSecurity();
+    } else if (paired) {
+      await turnOnSecurity();
+    } else {
+      await beginSecuritySetup();
+    }
+  }
+
+  tfaToggle?.addEventListener("click", toggleSecurity);
   document.getElementById("tfaReenroll")?.addEventListener("click", beginSecuritySetup);
   document.getElementById("tfaCancelSetup")?.addEventListener("click", cancelSecuritySetup);
-  document.getElementById("tfaDisable")?.addEventListener("click", disableSecurity);
   document.getElementById("tfaEnableForm")?.addEventListener("submit", enableSecurity);
   tfaSetupCode?.addEventListener("input", (e) => {
     const digits = e.currentTarget.value.replace(/\D/g, "").slice(0, 6);

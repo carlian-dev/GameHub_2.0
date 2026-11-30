@@ -68,7 +68,7 @@
           <div class="security-panel-head">
             <div>
               <h2 id="loginProtectionTitle">Login attempt limit</h2>
-              <p>Set how many unsuccessful authentication requests an IP can make and how long its limit lasts. Settings apply immediately; active IP counters are preserved when you save.</p>
+              <p>Failed attempts allowed per IP and how long the limit lasts. Changes apply immediately; active counters are preserved.</p>
             </div>
           </div>
           <form id="loginProtectionForm" class="login-protection-form" novalidate>
@@ -82,7 +82,7 @@
             </div>
             <button type="submit" class="btn btn-solid" id="saveLoginProtection">Save login protection</button>
           </form>
-          <p class="security-note">The limit is shared by failed login and other authentication requests from the same IP. Successful requests do not count. Allowed range: 1–100 attempts and 1–1,440 minutes.</p>
+          <p class="security-note">Shared per IP across failed authentication requests; successful requests don’t count. Range: 1–100 attempts, 1–1,440 minutes.</p>
           <p class="security-msg" id="loginProtectionMsg" role="status"></p>
         </section>
       </main>

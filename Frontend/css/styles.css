@@ -162,14 +162,30 @@ button:focus-visible, a:focus-visible, input:focus-visible {
   box-sizing: border-box;
   z-index: 6;
 }
-.brand { display: inline-flex; align-items: center; gap: 12px; text-decoration: none; }
-.brand-mark {
-  width: 38px;
-  height: 38px;
-  flex-shrink: 0;
-  filter: drop-shadow(0 0 12px rgba(0, 0, 0, 0.35));
+.brand,
+.footer-brand { display: inline-flex; align-items: center; gap: 12px; text-decoration: none; }
+.brand::before,
+.footer-brand::before {
+  content: "";
+  display: block;
+  width: 168px;
+  height: 56px;
+  flex: 0 0 auto;
+  border-radius: 6px;
+  background: url("../assets/Logo.jpg") center 50% / cover no-repeat;
 }
-.brand-text { display: flex; flex-direction: column; line-height: 1.05; }
+.brand-mark { display: none; }
+.brand-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 .brand-name {
   font-family: var(--font-ui);
   font-size: 20px;
@@ -1142,10 +1158,6 @@ button:focus-visible, a:focus-visible, input:focus-visible {
   gap: 22px 40px;
   flex-wrap: wrap;
 }
-.footer-brand { display: inline-flex; align-items: center; gap: 12px; text-decoration: none; }
-.footer-brand .brand-mark { width: 34px; height: 34px; }
-.footer-brand .brand-name { font-size: 15px; letter-spacing: 0.12em; }
-.footer-brand .brand-tag { font-size: 8px; letter-spacing: 0.28em; margin-top: 3px; }
 .footer-meta { margin: 0; font-size: 11.5px; line-height: 1.9; }
 .footer-links {
   display: flex;

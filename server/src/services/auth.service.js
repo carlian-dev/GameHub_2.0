@@ -15,6 +15,9 @@ import {
   versionConflict,
 } from "../utils/concurrency.js";
 
+export const TERMS_AND_CONDITIONS_VERSION = "2026-11-30";
+export const PRIVACY_POLICY_VERSION = "2026-11-30";
+
 export function authService({
   userModel,
   settingsModel,
@@ -328,7 +331,21 @@ export function authService({
       username,
       recaptchaToken,
       remoteIp,
+      acceptedPolicies,
+      termsVersion,
+      privacyVersion,
     }) {
+      if (
+        acceptedPolicies !== true ||
+        termsVersion !== TERMS_AND_CONDITIONS_VERSION ||
+        privacyVersion !== PRIVACY_POLICY_VERSION
+      ) {
+        throw statusError(
+          422,
+          "please accept the current Terms and Conditions and Privacy Policy before creating an account"
+        );
+      }
+
       // Bot protection (no-op unless the admin enabled reCAPTCHA).
       if (recaptchaService && typeof recaptchaService.verify === "function") {
         await recaptchaService.verify(recaptchaToken, remoteIp);
@@ -417,6 +434,11 @@ export function authService({
         role: targetRole,
         status: "active",
         emailVerified: true,
+        legalAcceptance: {
+          termsVersion,
+          privacyVersion,
+          acceptedAt: now,
+        },
         createdAt: now,
       });
 

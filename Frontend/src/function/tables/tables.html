@@ -63,10 +63,6 @@
         <button class="dash-iconbtn dash-menu" aria-label="Open menu">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
         </button>
-        <label class="dash-search">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
-          <input id="q" type="search" placeholder="Search tables" aria-label="Search loaded rows" />
-        </label>
         <div class="dash-top-right">
           <div data-admin-settings data-settings-url="../admin/settings.html"></div>
         </div>
@@ -74,7 +70,7 @@
 
       <main class="dash-content">
         <div class="dash-pagehead">
-          <h1>Table Management</h1>
+          <h1>Tables</h1>
           <span class="dash-stamp" id="stamp"></span>
         </div>
 
@@ -87,6 +83,12 @@
         </div>
 
         <section class="dash-panel" id="tablesPanel" role="tabpanel" tabindex="0" aria-label="Tables list">
+          <div class="panel-head">
+            <label class="dash-search">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+              <input id="q" type="search" placeholder="Search tables" aria-label="Search loaded rows" />
+            </label>
+          </div>
           <div class="dash-msg" id="msg" role="status">Loading…</div>
           <div class="dash-tablewrap">
             <table id="tbl">

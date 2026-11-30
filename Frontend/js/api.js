@@ -268,8 +268,8 @@ async function getHealth() {
 
 // --- Sprint by Carl: auth (JAM builds, PJ reuses) ---
 // NOTE: valid ACTIVE accounts log straight in — login() returns the session.
-// register() takes one object: token, firstName, lastName, username,
-// email (must equal the invited email), password.
+// register() takes one object: invitation and account details plus accepted
+// policy versions. The server requires and records current policy acceptance.
 async function register(fields) {
   return api("/api/auth/register", {
     method: "POST",

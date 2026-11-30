@@ -5,6 +5,7 @@
 // and removing a device requires a current code.
 (function () {
   const tfaStatus = document.getElementById("tfaStatus");
+  const tfaToggle = document.getElementById("tfaToggle");
   const tfaNote = document.getElementById("tfaNote");
   const tfaActions = document.getElementById("tfaActions");
   const tfaSetup = document.getElementById("tfaSetup");
@@ -114,23 +115,21 @@
       }
     }
     renderDevices(devices, enabled);
-    if (tfaActions) tfaActions.hidden = false;
+    if (tfaActions) tfaActions.hidden = true;
     if (tfaSetup) tfaSetup.hidden = true;
 
-    const turnOnBtn = document.getElementById("tfaTurnOn");
     const reenroll = document.getElementById("tfaReenroll");
-    const disable = document.getElementById("tfaDisable");
-
-    if (turnOnBtn) {
-      turnOnBtn.hidden = !(hasDevices && !enabled);
+    if (tfaToggle) {
+      tfaToggle.disabled = false;
+      tfaToggle.setAttribute("aria-checked", enabled ? "true" : "false");
     }
     if (reenroll) {
       const limit = Number(status && status.deviceLimit) || 5;
       const atLimit = devices.length >= limit;
-      reenroll.textContent = hasDevices ? "Add another device" : "Set up authenticator";
-      reenroll.hidden = atLimit;
+      reenroll.textContent = "Add another device";
+      reenroll.hidden = !hasDevices || atLimit;
+      if (tfaActions) tfaActions.hidden = reenroll.hidden;
     }
-    if (disable) disable.hidden = !enabled;
   }
 
   async function loadSecurity() {
@@ -142,46 +141,50 @@
         tfaStatus.textContent = "Unavailable";
         tfaStatus.className = "settings-badge is-declined";
       }
+      if (tfaToggle) tfaToggle.disabled = true;
       setTfaMsg(e.message, "err");
     }
   }
 
   async function beginSecuritySetup() {
-    let code = "";
-    if (paired) {
-      const entered = await dashPrompt(
-        "Enter the current 6-digit code from an already-paired device before adding another one.",
-        "6-digit code",
-        "",
-        "Add authenticator device"
-      );
-      if (entered === null) return;
-      code = String(entered).replace(/\D/g, "");
-      if (code.length !== 6) {
-        setTfaMsg("Enter the current 6-digit code from an already-paired device.", "err");
-        return;
-      }
-    }
-    const enteredLabel = await dashPrompt(
-      paired
-        ? "Name this device so you can tell it apart later (for example “Pixel 9” or “Office tablet”)."
-        : "Name this device so you can tell it apart later. Optional — leave blank for “Primary device”.",
-      "Device name",
-      "",
-      paired ? "Add authenticator device" : "Set up authenticator"
-    );
-    if (enteredLabel === null) return;
-    const label = String(enteredLabel).trim().slice(0, 40);
-
     const btn = document.getElementById("tfaReenroll");
+    if (tfaToggle) tfaToggle.disabled = true;
     if (btn) btn.disabled = true;
-    setTfaMsg("Preparing your QR code…");
+    let setupOpen = false;
+    let code = "";
     try {
+      if (paired) {
+        const entered = await dashPrompt(
+          "Enter the current 6-digit code from an already-paired device before adding another one.",
+          "6-digit code",
+          "",
+          "Add authenticator device"
+        );
+        if (entered === null) return;
+        code = String(entered).replace(/\D/g, "");
+        if (code.length !== 6) {
+          setTfaMsg("Enter the current 6-digit code from an already-paired device.", "err");
+          return;
+        }
+      }
+      const enteredLabel = await dashPrompt(
+        paired
+          ? "Name this device so you can tell it apart later (for example “Pixel 9” or “Office tablet”)."
+          : "Name this device so you can tell it apart later. Optional — leave blank for “Primary device”.",
+        "Device name",
+        "",
+        paired ? "Add authenticator device" : "Set up authenticator"
+      );
+      if (enteredLabel === null) return;
+      const label = String(enteredLabel).trim().slice(0, 40);
+
+      setTfaMsg("Preparing your QR code…");
       const data = await setupSuperAdminTwoFactor(code, label);
       document.getElementById("tfaSetupQr").src = data.qrDataUrl;
       document.getElementById("tfaSetupSecret").textContent =
         String(data.secret || "").match(/.{1,4}/g)?.join(" ") || data.secret;
       tfaSetup.hidden = false;
+      setupOpen = true;
       tfaActions.hidden = true;
       tfaSetupCode.value = "";
       setTfaMsg(
@@ -197,12 +200,14 @@
       setTfaMsg(e.message, "err");
     } finally {
       if (btn) btn.disabled = false;
+      if (tfaToggle && !setupOpen) tfaToggle.disabled = false;
     }
   }
 
   function cancelSecuritySetup() {
     if (tfaSetup) tfaSetup.hidden = true;
-    if (tfaActions) tfaActions.hidden = false;
+    if (tfaActions) tfaActions.hidden = !paired;
+    if (tfaToggle) tfaToggle.disabled = false;
     setTfaMsg("");
   }
 
@@ -284,7 +289,7 @@
       setTfaMsg("Enter the current 6-digit code to turn 2FA off.", "err");
       return;
     }
-    const btn = document.getElementById("tfaDisable");
+    const btn = tfaToggle;
     if (btn) btn.disabled = true;
     setTfaMsg("Turning off 2FA…");
     try {
@@ -312,7 +317,7 @@
       setTfaMsg("Enter the current 6-digit code from your authenticator app.", "err");
       return;
     }
-    const btn = document.getElementById("tfaTurnOn");
+    const btn = tfaToggle;
     if (btn) btn.disabled = true;
     setTfaMsg("Turning on 2FA…");
     try {
@@ -327,10 +332,26 @@
     }
   }
 
-  document.getElementById("tfaTurnOn")?.addEventListener("click", turnOnSecurity);
+  async function toggleSecurity() {
+    if (!tfaToggle || tfaToggle.disabled) return;
+    const enabled = tfaToggle.getAttribute("aria-checked") === "true";
+    if (enabled) {
+      const ok = await dashConfirm(
+        "Turn off two-factor authentication? API credential changes will no longer require an authenticator code. Your paired devices will be kept.",
+        "Turn off 2FA?"
+      );
+      if (!ok) return;
+      await disableSecurity();
+    } else if (paired) {
+      await turnOnSecurity();
+    } else {
+      await beginSecuritySetup();
+    }
+  }
+
+  tfaToggle?.addEventListener("click", toggleSecurity);
   document.getElementById("tfaReenroll")?.addEventListener("click", beginSecuritySetup);
   document.getElementById("tfaCancelSetup")?.addEventListener("click", cancelSecuritySetup);
-  document.getElementById("tfaDisable")?.addEventListener("click", disableSecurity);
   document.getElementById("tfaEnableForm")?.addEventListener("submit", enableSecurity);
   tfaSetupCode?.addEventListener("input", (e) => {
     const digits = e.currentTarget.value.replace(/\D/g, "").slice(0, 6);

@@ -240,7 +240,7 @@ async function load() {
     msg.className = "dash-msg";
   } else {
     msg.textContent = dashStamp();
-    msg.className = "dash-msg ok";
+    msg.className = "dash-msg ok dash-updated";
   }
 }
 

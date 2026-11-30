@@ -322,7 +322,7 @@ button:focus-visible, a:focus-visible, input:focus-visible {
 }
 .hero-copy {
   max-width: 760px;
-  animation: rise 0.9s var(--ease) 0.05s both;
+  animation: rise 0.45s var(--ease) 0.02s both;
 }
 .eyebrow {
   display: flex;
@@ -1584,6 +1584,10 @@ button:focus-visible, a:focus-visible, input:focus-visible {
   color: #F87171;
 }
 #msg { min-height: 20px; margin-top: 10px; font-size: 12.5px; line-height: 1.55; }
+/* Reserve no space for the status line until it actually has something to
+   say; otherwise the "or" divider and Google button float ~30px lower than
+   the card's rhythm needs. */
+#msg:empty { min-height: 0; margin-top: 0; }
 #msg.ok { color: var(--live-on-night); }
 #msg.err { color: var(--danger-on-night); }
 .login-attempts {
@@ -1628,7 +1632,12 @@ button:focus-visible, a:focus-visible, input:focus-visible {
   background: var(--night-line);
 }
 .gbtn-row { display: flex; justify-content: center; }
-.gbtn-row > div { border-radius: 10px; overflow: hidden; }
+.gbtn-row > div { border-radius: var(--radius-sm); overflow: hidden; }
+/* The flex display above wins over the UA [hidden] rule, so make the attribute
+   authoritative again: until js/ login renders the Google button, neither the
+   "or" divider nor an empty row may show. */
+.auth-divider[hidden],
+.gbtn-row[hidden] { display: none; }
 .restricted {
   text-align: center;
   color: var(--cream-faint);
@@ -2197,6 +2206,24 @@ html[data-theme="dark"] .reserve-again:hover { background: rgba(127, 235, 192, 0
   .staff-card { padding: 24px 20px 22px; }
   .cta .btn { width: 100%; }
   .hero-meta { font-size: 9.5px; }
+}
+/* Short viewports (most laptop screens, and any page at browser zoom): the
+   staff card plus the "or" divider and Google button must be reachable
+   without scrolling past the fold, so compact the vertical rhythm and start
+   the card right below the nav instead of centering it off-screen. */
+@media (max-height: 900px) {
+  .nav-slim { padding-top: 10px; padding-bottom: 10px; }
+  .staff-main {
+    justify-content: flex-start;
+    padding-top: clamp(10px, 2vh, 22px);
+    padding-bottom: 18px;
+  }
+  .staff-title { font-size: clamp(30px, 4.4vw, 40px); margin: 10px 0 6px; }
+  .staff-sub { margin-bottom: 16px; font-size: 12.5px; }
+  .staff-card { padding: 20px 24px 18px; }
+  .field { margin-bottom: 14px; }
+  .auth-divider { margin: 14px 0 12px; }
+  .staff-foot { margin-top: 12px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

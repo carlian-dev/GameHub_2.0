@@ -817,6 +817,43 @@ a.dash-stat:hover {
 }
 .dash-msg.ok { color: var(--d-green-soft); font-weight: 600; }
 .dash-msg.err { color: var(--d-red); font-weight: 600; }
+/* The admin dashboard's success line is the last-refresh stamp. Render that
+   one state as a live status pill; loading/error text keeps the plain line. */
+.dash-msg.dash-updated {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  margin: 0 0 18px;
+  padding: 7px 13px 7px 11px;
+  border: 1px solid var(--d-tint-green-strong);
+  border-radius: 999px;
+  background: var(--d-tint-green);
+  color: var(--d-green);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.dash-msg.dash-updated::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 4px var(--d-green-glow);
+  animation: dash-updated-pulse 2.6s ease-out infinite;
+}
+@keyframes dash-updated-pulse {
+  0% { box-shadow: 0 0 0 0 var(--d-green-glow); }
+  70% { box-shadow: 0 0 0 7px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dash-msg.dash-updated::before { animation: none; }
+}
 .dash-msg.loading::before {
   content: "";
   display: inline-block;

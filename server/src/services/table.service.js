@@ -1,10 +1,10 @@
 // Table service — business rules for table CRUD/lifecycle.
-// migration.md §13.3: statuses available|occupied|reserved|maintenance;
+// migration.md §13.3: statuses available|occupied|reserved;
 // admin list filters: archived → archived only; valid status → that status +
 // not archived; anything else → all.
 import { createReservationHoldStore } from "../utils/reservationHold.js";
 
-const TABLE_STATUSES = ["available", "occupied", "reserved", "maintenance"];
+const TABLE_STATUSES = ["available", "occupied", "reserved"];
 
 export function tableService({ tableModel, db }) {
   const activityLogs = db.collection("activityLogs");
@@ -83,7 +83,7 @@ export function tableService({ tableModel, db }) {
       const s = String(status).toLowerCase().trim();
       if (!TABLE_STATUSES.includes(s)) {
         const err = new Error(
-          "status must be available, occupied, reserved, or maintenance"
+          "status must be available, occupied, or reserved"
         );
         err.status = 422;
         throw err;

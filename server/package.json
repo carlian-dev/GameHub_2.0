@@ -21,6 +21,7 @@
     "backfill:versions": "node scripts/backfillVersions.js",
     "verify:indexes": "node scripts/verifyIndexes.js",
     "reset:2fa": "node scripts/resetTwoFactor.js",
+    "create:superadmin": "node scripts/createSuperAdmin.js",
     "check:calendar": "node scripts/checkCalendar.js"
   },
   "engines": {

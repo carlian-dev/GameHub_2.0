@@ -166,8 +166,27 @@
   transition: opacity 0.2s ease;
 }
 .dash-brand:hover { opacity: 0.85; }
-.dash-brand svg { width: 34px; height: 34px; flex-shrink: 0; filter: drop-shadow(0 0 8px rgba(212, 180, 77, 0.25)); }
-.dash-brand .brand-text { display: flex; flex-direction: column; line-height: 1.05; }
+.dash-brand::before {
+  content: "";
+  display: block;
+  width: 180px;
+  height: 60px;
+  flex: 0 0 auto;
+  border-radius: 6px;
+  background: url("../assets/Logo.jpg") center 50% / cover no-repeat;
+}
+.dash-brand svg { display: none; }
+.dash-brand .brand-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 .dash-brand .brand-name {
   font-family: "Poppins", system-ui, -apple-system, "Segoe UI", Arial, sans-serif;
   font-size: 19px;

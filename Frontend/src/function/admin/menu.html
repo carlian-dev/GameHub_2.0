@@ -90,11 +90,10 @@
             </div>
             <button type="button" class="btn btn-solid" id="addProduct">Add product</button>
           </div>
-          <p>New products are active immediately. Archived products stay in history but disappear from the cashier menu.</p>
           <form id="filterForm" class="filter-row" role="search">
-            <label class="field grow-field" for="q">
-              <span class="field-label">Search</span>
-              <input id="q" name="q" type="search" placeholder="Search product name" autocomplete="off" />
+            <label class="dash-search" for="q">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+              <input id="q" name="q" type="search" placeholder="Search products" aria-label="Search products" autocomplete="off" />
             </label>
             <label class="field" for="fStatus">
               <span class="field-label">Status</span>
@@ -141,6 +140,7 @@
     </div>
   </div>
   <script src="../../../js/config.js"></script>
+  <script src="../../../js/loading.js"></script>
   <script src="../../../js/api.js"></script>
   <script src="../../../js/dash.js"></script>
   <script src="./menu.js"></script>

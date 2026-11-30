@@ -7,7 +7,7 @@
 //   products unique nameKey + {archived, category, name} menu read,
 //   sessions {tableId:1} unique partial {status:"active"} (optional, duplicate-checked),
 //   sessions {status:1, endTime:1} for the auto-end sweeper,
-//   sessions {paymongoCheckoutId:1} unique partial string for hosted checkout IDs,
+//   reservations {status:1, startTime:1} for the no-show sweep,
 //   activityLogs {at:-1} for the admin activity viewer.
 import dotenv from "dotenv";
 import path from "node:path";
@@ -74,17 +74,24 @@ async function main() {
       { status: 1, endTime: 1 },
       { name: "idx_sessions_status_endTime" }
     );
-    await db.collection("sessions").createIndex(
-      { paymongoCheckoutId: 1 },
-      {
-        unique: true,
-        partialFilterExpression: { paymongoCheckoutId: { $type: "string" } },
-        name: "uniq_session_paymongo_checkout",
-      }
+    // No-show sweep: pending/accepted reservations older than the grace window.
+    await db.collection("reservations").createIndex(
+      { status: 1, startTime: 1 },
+      { name: "idx_reservations_status_startTime" }
     );
     await db.collection("activityLogs").createIndex(
       { at: -1 },
       { name: "idx_activity_at" }
+    );
+    await db.collection("reservationLocks").createIndex(
+      { expiresAt: 1 },
+      { expireAfterSeconds: 0, name: "idx_reservation_locks_ttl" }
+    );
+    // Form holds (server/src/utils/reservationHold.js). Reads also compare
+    // expiresAt; this index only stops expired leases piling up.
+    await db.collection("reservationHolds").createIndex(
+      { expiresAt: 1 },
+      { expireAfterSeconds: 0, name: "idx_reservation_holds_ttl" }
     );
 
     // Optional active-session index: only create if no duplicates already exist.

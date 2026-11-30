@@ -4,24 +4,176 @@
 // fetch() calls in one place. Example: getHealth() asks "GET http://localhost:8000/api/health"
 // and returns {ok:true, db:"gamehub_2_0", ...}. To add login later, add getUsers(), login(), etc. here.
 // Purpose: fetch wrapper. Frontend never talks to MongoDB directly, only to the Express Backend.
-// NOTE: credentials:"include" sends the session cookie, without it login
-// would succeed but the next request would look like a stranger (401).
+// NOTE: credentials:"include" sends the HttpOnly JWT auth cookie, without it
+// login would succeed but the next request would look like a stranger (401).
 // A hung backend/Atlas connection must not leave a page on "Loading…" forever.
 const API_TIMEOUT_MS = 15000;
 
-async function api(path, options = {}) {
+// ---- Global per-action rate limit (client side) ----
+// Every mutation is counted per exact action (method + path + payload). After
+// ACTION_CLICK_LIMIT completions, the same action waits ACTION_COOLDOWN_SECONDS.
+// Two identical mutations already in flight share one request. This is the
+// client half of the server's `actions` limiter: mashing a button (or a page
+// that forgot button.disabled) cannot book/pay twice. The server still
+// enforces the real limit; this only stops the extra request from leaving the
+// browser. `cooldownMs: 0` opts a call out when a flow must repeat itself.
+// ---- CUSTOMIZE THE BUTTON RATE LIMIT HERE ----
+// How many identical clicks/requests are allowed before the cooldown starts.
+const ACTION_CLICK_LIMIT = 5;
+// How many seconds the action stays locked after that many clicks.
+const ACTION_COOLDOWN_SECONDS = 5;
+// -----------------------------------------------
+
+const ACTION_COOLDOWN_MS =
+  Math.max(0, Number(ACTION_COOLDOWN_SECONDS) || 0) * 1000;
+const MUTATION_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const ACTION_PRUNE_MS = 60 * 1000;
+const inFlightActions = new Map();
+const actionHits = new Map(); // key -> completion timestamps inside the window
+const actionCooldowns = new Map(); // key -> explicit lockout from a server 429
+let actionSweep = 0;
+
+// Small non-cryptographic hash so the cooldown is per exact payload: clicking
+// "+1" twice is the same action, while adding two different products is not.
+function hashPayload(text) {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function actionKey(method, path, body) {
+  let payload = "";
+  if (typeof body === "string") payload = body;
+  else if (body != null && typeof body === "object") {
+    try {
+      payload = JSON.stringify(body);
+    } catch {
+      payload = String(body);
+    }
+  }
+  return `${method} ${path} ${payload.length}:${hashPayload(payload)}`;
+}
+
+function cooldownError(remainingMs) {
+  const seconds = Math.max(1, Math.ceil(remainingMs / 1000));
+  const error = new Error(
+    `Please wait ${seconds} second${seconds === 1 ? "" : "s"} before using this again.`
+  );
+  error.status = 429;
+  error.retryAfterSeconds = seconds;
+  error.cooldown = true;
+  return error;
+}
+
+function pruneActionState(now) {
+  if (now - actionSweep < ACTION_PRUNE_MS) return;
+  actionSweep = now;
+  for (const [key, hits] of actionHits) {
+    const fresh = hits.filter((stamp) => now - stamp < ACTION_COOLDOWN_MS);
+    if (fresh.length) actionHits.set(key, fresh);
+    else actionHits.delete(key);
+  }
+  for (const [key, until] of actionCooldowns) {
+    if (until <= now) actionCooldowns.delete(key);
+  }
+}
+
+// Returns how long this action must still wait, or 0 when it may run now.
+function actionWaitMs(key, now) {
+  let wait = 0;
+  const until = actionCooldowns.get(key) || 0;
+  if (until > now) wait = until - now;
+  if (ACTION_COOLDOWN_MS > 0) {
+    const hits = actionHits.get(key) || [];
+    // Clicks older than the cooldown no longer count toward the burst.
+    while (hits.length && now - hits[0] >= ACTION_COOLDOWN_MS) hits.shift();
+    const limit = Math.max(1, Math.floor(Number(ACTION_CLICK_LIMIT) || 1));
+    if (hits.length >= limit) {
+      // The cooldown starts after the LAST allowed click, not the first.
+      const last = hits[hits.length - 1];
+      wait = Math.max(wait, ACTION_COOLDOWN_MS - (now - last));
+    }
+  }
+  return Math.max(0, wait);
+}
+
+function recordAction(key) {
+  if (!key || ACTION_COOLDOWN_MS <= 0) return;
+  const hits = actionHits.get(key) || [];
+  hits.push(Date.now());
+  actionHits.set(key, hits);
+}
+
+function startActionCooldown(key, ms) {
+  if (!key || !Number.isFinite(ms) || ms <= 0) return;
+  const until = Date.now() + ms;
+  if (until > (actionCooldowns.get(key) || 0)) actionCooldowns.set(key, until);
+}
+
+async function performApiRequest(path, options = {}) {
+  const {
+    responseType = "json",
+    timeoutMs = API_TIMEOUT_MS,
+    ...fetchOptions
+  } = options;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // Global 9-ball loading bar (js/loading.js). Guarded so an old cached page
+  // without the loader still works.
+  const loading = window.GameHubLoading
+    ? window.GameHubLoading.begin(fetchOptions.method || "GET", path)
+    : null;
   try {
     const res = await fetch(`${API_BASE_URL}${path}`, {
       credentials: "include",
-      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-      ...options,
-      signal: options.signal || controller.signal,
+      headers: { "Content-Type": "application/json", ...(fetchOptions.headers || {}) },
+      ...fetchOptions,
+      signal: fetchOptions.signal || controller.signal,
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    return data;
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      const error = new Error(data.error || `HTTP ${res.status}`);
+      error.status = res.status;
+      // Optimistic-concurrency conflict: the server includes the revision the
+      // account moved to. Callers can show it or refresh their cached copy.
+      if (Number.isInteger(data.currentVersion)) {
+        error.currentVersion = data.currentVersion;
+      }
+      const retryAfter = Number(res.headers.get("Retry-After"));
+      error.retryAfterSeconds =
+        Number.isFinite(retryAfter) && retryAfter > 0 ? Math.ceil(retryAfter) : 0;
+      const attemptsLimitHeader = res.headers.get("X-Auth-Attempts-Limit");
+      const attemptsRemainingHeader = res.headers.get("X-Auth-Attempts-Remaining");
+      const attemptsResetHeader = res.headers.get("X-Auth-Attempts-Reset");
+      const attemptsLimit = Number(attemptsLimitHeader);
+      const attemptsRemaining = Number(attemptsRemainingHeader);
+      const attemptsReset = Number(attemptsResetHeader);
+      if (Number.isInteger(attemptsLimit) && attemptsLimit > 0) {
+        error.authAttemptsLimit = attemptsLimit;
+      }
+      if (
+        attemptsRemainingHeader !== null &&
+        Number.isInteger(attemptsRemaining) &&
+        attemptsRemaining >= 0
+      ) {
+        error.authAttemptsRemaining = attemptsRemaining;
+      }
+      if (attemptsResetHeader !== null && Number.isFinite(attemptsReset) && attemptsReset > 0) {
+        error.authAttemptsResetSeconds = Math.ceil(attemptsReset);
+      }
+      throw error;
+    }
+    // File responses (CSV export) ask for a blob; JSON stays the default.
+    if (responseType === "blob") {
+      return {
+        blob: await res.blob(),
+        filename: attachmentFilename(res.headers.get("Content-Disposition")),
+      };
+    }
+    return await res.json().catch(() => ({}));
   } catch (e) {
     if (e && e.name === "AbortError") {
       throw new Error("The server took too long to respond. Please try again.");
@@ -38,21 +190,88 @@ async function api(path, options = {}) {
     throw e;
   } finally {
     clearTimeout(timer);
+    if (loading) loading.end();
   }
 }
 
+async function api(path, options = {}) {
+  const { cooldownMs, ...requestOptions } = options;
+  // `cooldownMs: 0` opts this one call out of the client-side guard.
+  const skipCooldown = cooldownMs === 0;
+  const method = String(requestOptions.method || "GET").toUpperCase();
+  const isMutation = MUTATION_METHODS.has(method);
+  const key = isMutation ? actionKey(method, path, requestOptions.body) : "";
+
+  if (isMutation && !skipCooldown) {
+    // A second click while the first request is still moving joins it instead
+    // of sending a duplicate (both callers receive the same result).
+    const pending = inFlightActions.get(key);
+    if (pending) return pending;
+    const now = Date.now();
+    pruneActionState(now);
+    const wait = actionWaitMs(key, now);
+    if (wait > 0) throw cooldownError(wait);
+  }
+
+  const request = performApiRequest(path, requestOptions);
+  if (!isMutation || skipCooldown) return request;
+
+  inFlightActions.set(key, request);
+  const clear = () => {
+    if (inFlightActions.get(key) === request) inFlightActions.delete(key);
+  };
+  const finish = () => {
+    recordAction(key);
+    clear();
+  };
+  request.then(
+    finish,
+    (error) => {
+      // A server-side 429 wins: respect its Retry-After for this action.
+      if (error && error.status === 429 && error.retryAfterSeconds > 0) {
+        startActionCooldown(key, error.retryAfterSeconds * 1000);
+      }
+      finish();
+    }
+  );
+  return request;
+}
+
+// Pull a filename out of `Content-Disposition: attachment; filename="..."`.
+// The server sends a quoted ASCII name; the UTF-8 form is handled too.
+function attachmentFilename(header) {
+  if (!header) return "";
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (utf8) {
+    try {
+      return decodeURIComponent(utf8[1]);
+    } catch {
+      return "";
+    }
+  }
+  const match = /filename="?([^";]+)"?/i.exec(header);
+  return match ? match[1].trim() : "";
+}
+
 async function getHealth() {
-  const res = await fetch(`${API_BASE_URL}/api/health`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  const loading = window.GameHubLoading
+    ? window.GameHubLoading.begin("GET", "/api/health")
+    : null;
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/health`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  } finally {
+    if (loading) loading.end();
+  }
 }
 
 // --- Sprint by Carl: auth (JAM builds, PJ reuses) ---
 // NOTE: valid ACTIVE accounts log straight in — login() returns the session.
-// register() takes one object: token, firstName, lastName, username,
-// email (must equal the invited email), password.
+// register() takes one object: invitation and account details plus accepted
+// policy versions. The server requires and records current policy acceptance.
 async function register(fields) {
-  return api("/api/cashiers/register", {
+  return api("/api/auth/register", {
     method: "POST",
     body: JSON.stringify(fields),
   });
@@ -61,10 +280,10 @@ async function register(fields) {
 async function checkInvite(token) {
   return api(`/api/invitations/${encodeURIComponent(token)}`);
 }
-async function createInvite(email) {
+async function createInvite(email, role = "cashier") {
   return api("/api/admin/invitations", {
     method: "POST",
-    body: JSON.stringify({ email }),
+    body: JSON.stringify({ email, role }),
   });
 }
 async function listInvites() {
@@ -85,6 +304,21 @@ async function loginWithGoogle(idToken) {
     body: JSON.stringify({ idToken }),
   });
 }
+async function forgotPassword(email, recaptchaToken = "") {
+  return api("/api/forgot-password", {
+    method: "POST",
+    body: JSON.stringify({ email, recaptchaToken }),
+  });
+}
+async function checkResetToken(token) {
+  return api(`/api/reset-password/${encodeURIComponent(token)}`);
+}
+async function resetPassword(token, password, recaptchaToken = "") {
+  return api("/api/reset-password", {
+    method: "POST",
+    body: JSON.stringify({ token, password, recaptchaToken }),
+  });
+}
 async function getAppConfig() {
   return api("/api/config");
 }
@@ -92,13 +326,19 @@ async function logout() {
   return api("/api/logout", { method: "POST" });
 }
 async function getMe() {
-  return api("/api/me");
+  const me = await api("/api/me");
+  // Super-admin feature matrix: hide switched-off nav entries and leave a
+  // switched-off page before it calls an API that will refuse it.
+  if (!applyFeatureAccess(me)) return new Promise(() => {});
+  return me;
 }
-// Cashier self-service profile: display name only (email stays read-only).
-async function updateMyProfile(displayName) {
+// Self-service profile: display name and profile picture only (email stays
+// read-only). Include the `version` from getMe() so a stale save is a 409.
+async function updateMyProfile(payload) {
+  const body = typeof payload === "string" ? { displayName: payload } : payload;
   return api("/api/me/profile", {
     method: "PUT",
-    body: JSON.stringify({ displayName }),
+    body: JSON.stringify(body),
   });
 }
 
@@ -112,6 +352,61 @@ function staffHome(role) {
   return "../auth/login.html";
 }
 
+// --- Super admin feature matrix (RBAC) on the client ---
+// Pages that belong to a switchable feature. `GET /api/me` returns the enabled
+// keys; a disabled one is removed from the sidebar and its page is left for
+// the role's dashboard. The server enforces the same matrix, so this is UX
+// only — never the security boundary.
+const FEATURE_PAGES = {
+  "/admin/cashiers.html": "staff",
+  "/tables/tables.html": "tables",
+  "/tables/rates.html": "tables",
+  "/tables/sessions.html": "sessions",
+  "/admin/menu.html": "menu",
+  "/admin/transactions.html": "transactions",
+  "/admin/activity.html": "activity",
+  "/cashiers/cashier-sessions.html": "sessions",
+  "/cashiers/cashier-reservations.html": "reservations",
+  "/cashiers/cashier-tables.html": "tables",
+  "/cashiers/cashier-menu.html": "menu",
+};
+
+function featureForPathname(pathname) {
+  const clean = String(pathname || "").replace(/\/+$/, "");
+  for (const [suffix, key] of Object.entries(FEATURE_PAGES)) {
+    if (clean.endsWith(suffix)) return key;
+  }
+  return "";
+}
+
+function applyFeatureAccess(me) {
+  if (!me || !Array.isArray(me.features)) return true;
+  const allowed = new Set(me.features);
+
+  const here = featureForPathname(location.pathname);
+  if (here && !allowed.has(here)) {
+    location.replace(staffHome(me.role));
+    return false;
+  }
+
+  let removed = false;
+  document.querySelectorAll(".dash-nav a[href]").forEach((link) => {
+    let feature = "";
+    try {
+      feature = featureForPathname(new URL(link.href, location.href).pathname);
+    } catch {
+      return;
+    }
+    if (feature && !allowed.has(feature)) {
+      link.remove();
+      removed = true;
+    }
+  });
+  // The sliding nav pill measures link offsets; re-measure after removal.
+  if (removed) window.dispatchEvent(new Event("resize"));
+  return true;
+}
+
 // --- Admin settings (read-only: integration on/off state only) ---
 async function getAdminIntegrations() {
   return api("/api/admin/settings/integrations");
@@ -121,10 +416,37 @@ async function getAdminIntegrations() {
 async function getSuperAdminIntegrations() {
   return api("/api/super-admin/settings/integrations");
 }
+async function getSuperAdminAuthRateLimit() {
+  return api("/api/super-admin/settings/login-protection");
+}
+async function updateSuperAdminAuthRateLimit(fields) {
+  return api("/api/super-admin/settings/login-protection", {
+    method: "PUT",
+    body: JSON.stringify(fields),
+  });
+}
 async function updateSuperAdminIntegration(key, fields) {
   return api(`/api/super-admin/settings/integrations/${encodeURIComponent(key)}`, {
     method: "PUT",
     body: JSON.stringify(fields || {}),
+  });
+}
+/** Clear every saved API key/override and fall back to server/.env defaults. */
+async function resetSuperAdminIntegrations(code) {
+  return api("/api/super-admin/settings/integrations/reset", {
+    method: "POST",
+    body: JSON.stringify({ code }),
+  });
+}
+
+// --- Super admin feature access (RBAC matrix) ---
+async function getSuperAdminFeatureAccess() {
+  return api("/api/super-admin/settings/feature-access");
+}
+async function updateSuperAdminFeatureAccess(features) {
+  return api("/api/super-admin/settings/feature-access", {
+    method: "PUT",
+    body: JSON.stringify({ features: features || {} }),
   });
 }
 
@@ -132,10 +454,10 @@ async function updateSuperAdminIntegration(key, fields) {
 async function getSuperAdminTwoFactor() {
   return api("/api/super-admin/2fa");
 }
-async function setupSuperAdminTwoFactor(code = "") {
+async function setupSuperAdminTwoFactor(code = "", label = "") {
   return api("/api/super-admin/2fa/setup", {
     method: "POST",
-    body: JSON.stringify({ code }),
+    body: JSON.stringify({ code, label }),
   });
 }
 async function enableSuperAdminTwoFactor(code) {
@@ -144,8 +466,20 @@ async function enableSuperAdminTwoFactor(code) {
     body: JSON.stringify({ code }),
   });
 }
+async function removeSuperAdminTwoFactorDevice(id, code) {
+  return api(`/api/super-admin/2fa/devices/${encodeURIComponent(id)}/remove`, {
+    method: "POST",
+    body: JSON.stringify({ code }),
+  });
+}
 async function disableSuperAdminTwoFactor(code) {
   return api("/api/super-admin/2fa/disable", {
+    method: "POST",
+    body: JSON.stringify({ code }),
+  });
+}
+async function turnOnSuperAdminTwoFactor(code) {
+  return api("/api/super-admin/2fa/turn-on", {
     method: "POST",
     body: JSON.stringify({ code }),
   });
@@ -254,8 +588,9 @@ async function cancelSession(id) {
 async function listCashierTables(status = "all") {
   return api(`/api/cashier/tables?status=${encodeURIComponent(status)}`);
 }
-async function listPublicTables() {
-  return api('/api/tables/availability');
+async function listPublicTables(holdToken = "") {
+  const qs = holdToken ? `?hold=${encodeURIComponent(holdToken)}` : "";
+  return api(`/api/tables/availability${qs}`);
 }
 // --- Sprint 5: F&B catalogue (AD-031/032/033, CA-026) ---
 async function listProducts({ status = "active", category = "", q = "" } = {}) {
@@ -296,22 +631,6 @@ async function listMenuProducts({ category = "", q = "" } = {}) {
 // --- Sprint 5: session bill + F&B order lines (CA-020/027/028) ---
 async function getBill(sessionId) {
   return api(`/api/cashier/sessions/${encodeURIComponent(sessionId)}/bill`);
-}
-// --- PayMongo hosted checkout for a closed session bill ---
-async function createPaymongoCheckout(sessionId) {
-  return api(`/api/cashier/sessions/${encodeURIComponent(sessionId)}/paymongo`, {
-    method: "POST",
-    body: JSON.stringify({}),
-  });
-}
-async function getPaymongoCheckout(checkoutId) {
-  return api(`/api/cashier/paymongo/checkouts/${encodeURIComponent(checkoutId)}`);
-}
-async function cancelPaymongoCheckout(sessionId) {
-  return api(
-    `/api/cashier/sessions/${encodeURIComponent(sessionId)}/paymongo/cancel`,
-    { method: "POST", body: JSON.stringify({}) }
-  );
 }
 async function addOrderLine(sessionId, productId, qty) {
   return api(`/api/cashier/sessions/${encodeURIComponent(sessionId)}/orders`, {
@@ -371,16 +690,22 @@ async function getIncomeReport(from, to) {
   const qs = q.toString() ? `?${q.toString()}` : "";
   return api(`/api/admin/reports/income${qs}`);
 }
-// Export stays URL-based (CSV download, not JSON): build
-// `${API_BASE_URL}/api/admin/reports/export?format=csv&from&to&method`
-// and navigate via anchor with credentials:include (see transactions.js).
-function exportReportUrl({ from = "", to = "", month = "", method = "all" } = {}) {
+// Export is fetched as a blob (not navigated to via anchor) so the dashboard
+// can show a JSON error as a toast — the export budget returns 429 once the
+// per-admin limit is spent. The CSV can take longer than a normal API call.
+function exportReportPath({ from = "", to = "", month = "", method = "all" } = {}) {
   const q = new URLSearchParams({ format: "csv" });
   if (from) q.set("from", from);
   if (to) q.set("to", to);
   if (month) q.set("month", month);
   if (method && method !== "all") q.set("method", method);
-  return `${API_BASE_URL}/api/admin/reports/export?${q.toString()}`;
+  return `/api/admin/reports/export?${q.toString()}`;
+}
+async function downloadReportExport(params = {}) {
+  return api(exportReportPath(params), {
+    responseType: "blob",
+    timeoutMs: 60000,
+  });
 }
 
 // --- Customer reservations (CU-004..CU-014, guest, no login) ---
@@ -391,6 +716,21 @@ async function createReservation(fields) {
   return api("/api/reservations", {
     method: "POST",
     body: JSON.stringify(fields),
+  });
+}
+// Soft-lock a table while the guest fills the form. Passing the same token
+// again extends it; another guest's active hold answers 409.
+async function holdReservationTable(tableId, token = "") {
+  return api("/api/reservations/holds", {
+    method: "POST",
+    body: JSON.stringify({ tableId, token }),
+  });
+}
+async function releaseReservationTable(tableId, token) {
+  return api("/api/reservations/holds/release", {
+    method: "POST",
+    body: JSON.stringify({ tableId, token }),
+    cooldownMs: 0,
   });
 }
 async function getReservation(ref, contact) {
@@ -412,4 +752,8 @@ async function acceptReservation(ref) {
 }
 async function rejectReservation(ref) {
   return api(`/api/cashier/reservations/${encodeURIComponent(ref)}/reject`, { method: "POST" });
+}
+// Check in an accepted reservation: starts a session, marks the table occupied.
+async function checkInReservation(ref) {
+  return api(`/api/cashier/reservations/${encodeURIComponent(ref)}/check-in`, { method: "POST" });
 }

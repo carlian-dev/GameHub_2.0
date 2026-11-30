@@ -34,12 +34,20 @@
 
   const CONTACT_RE = /^[0-9+\-\s()]{7,25}$/;
   const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  const fields = [tableSel, dateIn, timeIn, nameIn, contactIn, emailIn];
+  const fields = [tableSel, dateIn, timeIn, durSel, nameIn, contactIn, emailIn];
   let submitting = false;
   let showErrors = false;
   let tablesReady = null;
   let pendingTable = null;
   let targetTimer = 0;
+  // Soft hold on the chosen table while this guest fills the form. Other
+  // screens see "Ongoing reservation" until it is released or expires.
+  const HOLD_HEARTBEAT_MS = 30000;
+  let hold = null; // { tableId, token }
+  let holdTimer = 0;
+  // The hold starts on the first typed/edited field, not when a table is just
+  // picked, so a guest who only browses never locks a table.
+  let filling = false;
 
   function setError(msg) {
     if (!errorEl) return;
@@ -51,6 +59,108 @@
     if (!noticeEl) return;
     noticeEl.textContent = msg || "";
     noticeEl.hidden = !msg;
+  }
+
+  // Survives a reload so the abandoned hold can be released right away instead
+  // of blocking the table until its lease expires.
+  const HOLD_KEY = "gamehub.reserveHold";
+
+  function rememberHold() {
+    try {
+      if (hold) sessionStorage.setItem(HOLD_KEY, JSON.stringify(hold));
+      else sessionStorage.removeItem(HOLD_KEY);
+    } catch (_) {
+      /* private mode: the lease still expires on its own */
+    }
+  }
+
+  // Bumped whenever the hold is dropped or replaced, so a request that comes
+  // back late cannot re-lock a table the guest already moved away from.
+  let holdSeq = 0;
+
+  function clearHold() {
+    holdSeq += 1;
+    window.clearInterval(holdTimer);
+    holdTimer = 0;
+    hold = null;
+    rememberHold();
+  }
+
+  async function releaseHold() {
+    const current = hold;
+    clearHold();
+    if (!current) return;
+    try {
+      await releaseReservationTable(current.tableId, current.token);
+    } catch (_) {
+      /* the lease expires on its own */
+    }
+  }
+
+  // Take (or keep) the hold for the selected table. Returns false and clears
+  // the selection when another guest is already reserving it.
+  async function syncHold() {
+    const tableId = tableSel.value;
+    if (!tableId) {
+      await releaseHold();
+      return true;
+    }
+    if (hold && hold.tableId === tableId) return true;
+    await releaseHold();
+    const seq = holdSeq;
+    try {
+      const { hold: lease } = await holdReservationTable(tableId);
+      if (seq !== holdSeq) {
+        // The guest picked another table (or sent the booking) meanwhile.
+        try {
+          await releaseReservationTable(tableId, lease.token);
+        } catch (_) {
+          /* the lease expires on its own */
+        }
+        return false;
+      }
+      hold = { tableId, token: lease.token };
+      rememberHold();
+      window.clearInterval(holdTimer);
+      holdTimer = window.setInterval(beatHold, HOLD_HEARTBEAT_MS);
+      return true;
+    } catch (e) {
+      // A stale attempt (the guest already picked another table) stays quiet.
+      if (seq !== holdSeq) return false;
+      tableSel.value = "";
+      setNotice("");
+      setError(e.message);
+      syncSummary();
+      return false;
+    }
+  }
+
+  // Keep the hold aligned with the selected table: move it once the guest is
+  // filling the form, drop it when they are only looking around.
+  function holdForSelection() {
+    return filling ? syncHold() : releaseHold();
+  }
+
+  function beginFilling(input) {
+    if (input === tableSel) return;
+    filling = true;
+    syncHold();
+  }
+
+  async function beatHold() {
+    const current = hold;
+    if (!current || document.visibilityState !== "visible") return;
+    try {
+      await holdReservationTable(current.tableId, current.token);
+    } catch (e) {
+      // The lease ran out and another guest took the table.
+      clearHold();
+      tableSel.value = "";
+      setNotice("");
+      setError(e.message);
+      syncSummary();
+      tablesReady = loadTables();
+    }
   }
 
   function todayISO() {
@@ -164,9 +274,11 @@
     tableSel.appendChild(loading);
 
     try {
-      const { tables } = await listPublicTables();
+      const { tables } = await listPublicTables(hold ? hold.token : "");
       tableSel.innerHTML = "";
       (tables || []).forEach((t) => {
+        // Another guest is filling the form for this table right now.
+        if (t.held && !t.mine) return;
         const opt = document.createElement("option");
         opt.value = t.id;
         opt.textContent = t.name;
@@ -225,6 +337,7 @@
     tableSel.value = match.value;
     setError("");
     setNotice(`${match.textContent} selected — choose your date and time below.`);
+    holdForSelection();
     syncSummary();
     return true;
   }
@@ -366,7 +479,12 @@
         startTime: start.toISOString(),
         durationMinutes: Number(durSel.value || 60),
         recaptchaToken,
+        // Tells the server this table hold is ours (and frees it on success).
+        holdToken: hold ? hold.token : "",
       });
+      // The booking now owns the slot; the server already released the hold.
+      clearHold();
+      filling = false;
       buildResult(reservation);
       setNotice("");
       form.reset();
@@ -378,6 +496,11 @@
       resultEl.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "nearest" });
     } catch (err) {
       setError(err.message);
+      // Slot taken (or someone else grabbed the table): stop holding it.
+      if (err.status === 409) {
+        await releaseHold();
+        tablesReady = loadTables();
+      }
     } finally {
       // Tokens are single-use: refresh the widget for the next request.
       GameHubRecaptcha.reset();
@@ -395,6 +518,7 @@
       }
     });
     input.addEventListener("input", () => {
+      beginFilling(input);
       if (showErrors) {
         const { problems } = fieldProblems();
         markAll(problems);
@@ -402,6 +526,7 @@
       syncSummary();
     });
     input.addEventListener("change", () => {
+      beginFilling(input);
       if (showErrors) {
         const { problems } = fieldProblems();
         markAll(problems);
@@ -415,9 +540,44 @@
   // Keep the "selected" notice in sync when the guest changes the dropdown by
   // hand (the programmatic preselect above updates it directly).
   tableSel.addEventListener("change", () => {
-    if (!noticeEl || noticeEl.hidden) return;
-    const text = tableSel.options[tableSel.selectedIndex]?.textContent || "";
-    setNotice(text ? `${text} selected — choose your date and time below.` : "");
+    if (noticeEl && !noticeEl.hidden) {
+      const text = tableSel.options[tableSel.selectedIndex]?.textContent || "";
+      setNotice(text ? `${text} selected — choose your date and time below.` : "");
+    }
+    holdForSelection();
+  });
+
+  // Back from a background tab: renew the hold right away (it may have lapsed).
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && hold) beatHold();
+  });
+
+  // Closing the tab or navigating away: a beacon is the only request the
+  // browser still sends reliably during unload (text/plain, no preflight).
+  window.addEventListener("pagehide", () => {
+    const current = hold;
+    if (!current) return;
+    clearHold();
+    const body = JSON.stringify({
+      tableId: current.tableId,
+      token: current.token,
+    });
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon(`${API_BASE_URL}/api/reservations/holds/release`, body);
+      return;
+    }
+    fetch(`${API_BASE_URL}/api/reservations/holds/release`, {
+      method: "POST",
+      credentials: "include",
+      keepalive: true,
+      headers: { "Content-Type": "application/json" },
+      body,
+    }).catch(() => {});
+  });
+
+  // Restored from the back/forward cache: the beacon released the hold.
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted && filling) syncHold();
   });
 
   if (dateIn) {
@@ -425,6 +585,23 @@
     dateIn.min = todayISO();
   }
   if (timeIn) timeIn.value = "18:00";
+
+  // A reload or closed tab abandons the form: release its hold immediately.
+  (async () => {
+    let saved = null;
+    try {
+      saved = JSON.parse(sessionStorage.getItem(HOLD_KEY) || "null");
+      sessionStorage.removeItem(HOLD_KEY);
+    } catch (_) {
+      /* private mode */
+    }
+    if (!saved || !saved.tableId || !saved.token) return;
+    try {
+      await releaseReservationTable(saved.tableId, saved.token);
+    } catch (_) {
+      /* the lease expires on its own */
+    }
+  })();
 
   syncSummary();
   GameHubRecaptcha.render(recaptchaSlot);
@@ -439,5 +616,10 @@
   });
 
   // Public hook used by the live availability cards (js/tables-public.js).
-  window.GameHubReserve = { open: openReservation };
+  // `holdToken` lets the grid show this guest's own held table as selected
+  // instead of "Ongoing reservation".
+  window.GameHubReserve = {
+    open: openReservation,
+    holdToken: () => (hold ? hold.token : ""),
+  };
 })();

@@ -7,6 +7,10 @@ import { reservationAcceptedMail } from "../../src/services/mail.service.js";
 const TABLE_ID = "507f1f77bcf86cd799439011";
 
 function makeEnv(overrides = {}) {
+  // Keep the booking inside its no-show grace window so accept() is allowed
+  // regardless of when the suite runs.
+  const startTime = new Date(Date.now() + 60 * 60 * 1000);
+  const endTime = new Date(startTime.getTime() + 2 * 60 * 60 * 1000);
   const docs = [
     {
       _id: "id-1",
@@ -16,8 +20,8 @@ function makeEnv(overrides = {}) {
       customerName: "Maria Cruz",
       customerEmail: "maria@example.com",
       contactNumber: "09171234567",
-      startTime: new Date("2026-11-05T11:00:00Z"),
-      endTime: new Date("2026-11-05T13:00:00Z"),
+      startTime,
+      endTime,
       durationMinutes: 120,
       status: "reserved",
       createdAt: new Date(),
@@ -77,6 +81,8 @@ describe("reservation customer email", () => {
 
     assert.equal(created.ok, true);
     assert.equal(created.reservation.customerEmail, "maria.cruz@example.com");
+    assert.equal(created.reservation.graceMinutes, 30);
+    assert.ok(created.reservation.graceEndsAt);
     assert.equal(env.docs.at(-1).customerEmail, "maria.cruz@example.com");
   });
 
@@ -122,6 +128,39 @@ describe("reservation customer email", () => {
     assert.equal(result.notified, false);
   });
 
+  it("refuses to accept a request whose grace window has passed", async () => {
+    const mailer = fakeMailer();
+    const env = makeEnv({
+      startTime: new Date(Date.now() - 45 * 60 * 1000),
+      endTime: new Date(Date.now() + 75 * 60 * 1000),
+    });
+
+    await assert.rejects(service(env, mailer).accept("RS-20261105-ABCD", "admin-1"), (err) => {
+      assert.equal(err.status, 422);
+      assert.match(err.message, /expired/i);
+      return true;
+    });
+    assert.equal(env.docs[0].status, "expired");
+    assert.equal(mailer.calls.length, 0);
+  });
+
+  it("refuses to accept once the booking start time has arrived", async () => {
+    const mailer = fakeMailer();
+    const env = makeEnv({
+      startTime: new Date(Date.now() - 60 * 1000),
+      endTime: new Date(Date.now() + 119 * 60 * 1000),
+    });
+
+    await assert.rejects(service(env, mailer).accept("RS-20261105-ABCD", "admin-1"), (err) => {
+      assert.equal(err.status, 422);
+      assert.match(err.message, /start time/i);
+      return true;
+    });
+    // Still inside the no-show window: the request stays pending, not voided.
+    assert.equal(env.docs[0].status, "reserved");
+    assert.equal(mailer.calls.length, 0);
+  });
+
   it("does not email on reject", async () => {
     const mailer = fakeMailer();
     const result = await service(makeEnv(), mailer).reject("RS-20261105-ABCD", "admin-1");
@@ -163,6 +202,12 @@ describe("reservationAcceptedMail", () => {
     assert.match(mail.text, /Table: Table 3/);
     assert.match(mail.text, /Duration: 2 hours/);
     assert.match(mail.html, /<strong[^>]*>ACCEPTED<\/strong>/);
+    // No-show policy: 30-minute grace window, then the table is released.
+    assert.match(mail.text, /held for 30 minutes/);
+    assert.match(mail.text, /checked in by 7:30 PM/);
+    assert.match(mail.text, /voided/);
+    assert.match(mail.html, /No-show policy/);
+    assert.match(mail.html, /checked in by 7:30 PM/);
   });
 
   it("escapes customer-provided values in the HTML body", () => {

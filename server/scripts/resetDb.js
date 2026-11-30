@@ -53,6 +53,7 @@ async function main() {
 
     // Users: single admin + one active cashier.
     const adminRes = await db.collection("users").insertOne({
+      version: 1,
       email: ADMIN_EMAIL,
       passwordHash: adminHash,
       role: "admin",
@@ -62,6 +63,7 @@ async function main() {
     const adminId = adminRes.insertedId;
 
     const cashierRes = await db.collection("users").insertOne({
+      version: 1,
       username: CASHIER_USERNAME,
       email: CASHIER_EMAIL,
       passwordHash: cashierHash,
@@ -78,9 +80,9 @@ async function main() {
 
     // Tables: available / occupied / archived.
     await db.collection("tables").insertMany([
-      { name: "Table 1", status: "available", archived: false, createdAt: now },
-      { name: "Table 2", status: "occupied", archived: false, createdAt: now },
-      { name: "Table 3", status: "available", archived: true, createdAt: now },
+      { name: "Table 1", status: "available", archived: false, createdAt: now, version: 1 },
+      { name: "Table 2", status: "occupied", archived: false, createdAt: now, version: 1 },
+      { name: "Table 3", status: "available", archived: true, createdAt: now, version: 1 },
     ]);
 
     // Rates: one-time seed defaults (regular 140, special 180).
@@ -139,23 +141,6 @@ async function main() {
         key: "csvExport",
         enabled: true,
         credentials: {},
-        updatedAt: null,
-        updatedBy: null,
-      },
-      {
-        key: "otp",
-        enabled: false,
-        credentials: {},
-        updatedAt: null,
-        updatedBy: null,
-      },
-      {
-        key: "paymongo",
-        enabled: false,
-        credentials: {
-          secretKey: { value: "", last4: "", updatedAt: null },
-          webhookSecret: { value: "", last4: "", updatedAt: null },
-        },
         updatedAt: null,
         updatedBy: null,
       },

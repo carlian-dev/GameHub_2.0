@@ -23,13 +23,21 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v9" /><path d="M6.2 6.2a8 8 0 1 0 11.6 0" /></svg>
           <span>API Integrations</span>
         </a>
+        <a href="./access.html">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h10M4 12h7M4 18h10" /><path d="m17 16 2 2 3-3" /></svg>
+          <span>Feature access</span>
+        </a>
         <a href="./activity.html">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12a9 9 0 1 0 3-6.7" /><path d="M3 4v5h5" /><path d="M12 7v5l3 2" /></svg>
           <span>Activity</span>
         </a>
-        <a href="#security">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l7 3v5c0 4.4-2.9 8.2-7 10-4.1-1.8-7-5.6-7-10V6l7-3Z" /><path d="m9 12 2 2 4-4" /></svg>
-          <span>Security</span>
+        <a href="./login-protection.html">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3 20 6v5c0 5-3.4 8.7-8 10-4.6-1.3-8-5-8-10V6l8-3Z" /><path d="M9 12h6" /></svg>
+          <span>Login protection</span>
+        </a>
+        <a href="./settings.html">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" /><circle cx="12" cy="7" r="4" /></svg>
+          <span>Profile</span>
         </a>
       </nav>
       <div class="dash-user">
@@ -44,40 +52,51 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
         </button>
         <div class="dash-top-right">
-          <button class="dash-theme" aria-label="Toggle theme">
-            <svg class="ic-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 13.2A8.2 8.2 0 1 1 10.8 4 6.6 6.6 0 0 0 20 13.2Z" /></svg>
-            <svg class="ic-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4" /><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M19.1 4.9l-1.8 1.8M6.7 17.3l-1.8 1.8" /></svg>
-          </button>
-          <button class="dash-logout" id="out">Log out</button>
+          <div data-settings-menu data-settings-url="./settings.html"></div>
         </div>
       </header>
 
       <main class="dash-content">
         <div class="dash-pagehead">
           <h1>API Integrations</h1>
-          <span>Manage activation and credentials</span>
+          <span>Activation and credentials</span>
         </div>
 
         <p class="dash-msg" id="msg" role="status">Loading integrations…</p>
 
-        <p class="settings-note">You own each integration’s on/off switch and its credentials. Secret values are encrypted at rest and only a masked hint is shown; saving a value also writes the matching <code>*_OVERRIDE</code> field in <code>server/.env</code>. A value you add or replace is sent to its provider for a live check first — a key the provider rejects is never saved, and the reason appears under the field. An integration can only be turned on when its required credentials are present. Adding, replacing or clearing a credential also asks for the current 6-digit code from your authenticator app — pair one in the Security panel first.</p>
+        <p class="settings-note">You own each integration’s on/off switch and credentials. Keys are encrypted, checked with the provider before saving, and shown only as masked hints. Credential changes need a current code from your <a href="#authenticator">authenticator app</a>.</p>
+
+        <div class="api-reset">
+          <div class="api-reset-copy">
+            <strong>Restore defaults</strong>
+            <p>Clear all saved keys and return every integration to its <code>server/.env</code> defaults.</p>
+          </div>
+          <div class="api-reset-actions">
+            <button type="button" class="btn btn-ghost api-btn api-btn-danger api-reset-btn" id="resetDefaults">Restore defaults</button>
+            <span class="api-reset-loading" id="resetLoading" role="status" aria-live="polite" hidden>
+              <span class="api-reset-spinner" aria-hidden="true"></span>
+              Restoring defaults…
+            </span>
+          </div>
+        </div>
 
         <div class="api-grid" id="apiList"></div>
 
-        <!-- Authenticator app (TOTP). Sign-in is single-step; this panel pairs
-             the app used for API credential changes and can turn 2FA off. -->
-        <section class="security-panel" id="security" aria-labelledby="securityTitle">
+        <section class="security-panel" id="authenticator" aria-labelledby="securityTitle">
           <div class="security-panel-head">
             <div>
               <h2 id="securityTitle">Authenticator app (2FA)</h2>
-              <p>Required when you add, replace or clear an API credential. Codes are generated by an app on your phone — nothing is sent by email or SMS.</p>
+              <p>Required for credential changes. Codes come from your authenticator app — nothing is sent by email or SMS.</p>
             </div>
-            <span class="settings-badge" id="tfaStatus">Loading…</span>
+            <div class="api-card-state">
+              <span class="settings-badge" id="tfaStatus">Loading…</span>
+              <button type="button" class="dash-switch" id="tfaToggle" role="switch" aria-checked="false" aria-label="Authenticator app two-factor authentication" disabled></button>
+            </div>
           </div>
           <p class="security-note" id="tfaNote">Checking your authenticator setup…</p>
+          <ul class="security-devices" id="tfaDevices" aria-label="Paired authenticator devices" hidden></ul>
           <div class="security-actions" id="tfaActions" hidden>
-            <button type="button" class="btn btn-ghost" id="tfaReenroll">Set up a new device</button>
-            <button type="button" class="btn btn-ghost security-danger" id="tfaDisable">Turn off 2FA</button>
+            <button type="button" class="btn btn-ghost" id="tfaReenroll">Add another device</button>
           </div>
 
           <div class="security-setup" id="tfaSetup" hidden>
@@ -85,7 +104,8 @@
               <img id="tfaSetupQr" alt="QR code to add GameHub to your authenticator app" />
             </div>
             <div class="security-setup-info">
-              <p>Scan the QR code with Google Authenticator, Microsoft Authenticator, 1Password, Authy, or any TOTP app. Then enter the 6-digit code it shows.</p>
+              <p>Scan with any TOTP app, then enter the 6-digit code.</p>
+              <p>Google Authenticator’s cloud backup restores the same secret. Add a second phone here as its own device so it can be removed independently.</p>
               <p class="security-key-label">Can’t scan? Enter this key manually:</p>
               <code class="security-key" id="tfaSetupSecret"></code>
               <form id="tfaEnableForm" class="security-form" novalidate>
@@ -97,13 +117,16 @@
             </div>
           </div>
           <p class="security-msg" id="tfaSecurityMsg" role="status"></p>
+          <p class="security-note">Lost every device? There is no in-page bypass — from <code>server/</code>, run <code>npm run reset:2fa -- --email &lt;super-admin email&gt; --yes</code>, then reload this page.</p>
         </section>
       </main>
     </div>
   </div>
   <script src="../../../js/config.js"></script>
+  <script src="../../../js/loading.js"></script>
   <script src="../../../js/api.js"></script>
   <script src="../../../js/dash.js"></script>
   <script src="./integrations.js"></script>
+  <script src="./security.js"></script>
 </body>
 </html>

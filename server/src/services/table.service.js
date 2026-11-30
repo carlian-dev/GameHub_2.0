@@ -2,10 +2,13 @@
 // migration.md §13.3: statuses available|occupied|reserved|maintenance;
 // admin list filters: archived → archived only; valid status → that status +
 // not archived; anything else → all.
+import { createReservationHoldStore } from "../utils/reservationHold.js";
+
 const TABLE_STATUSES = ["available", "occupied", "reserved", "maintenance"];
 
 export function tableService({ tableModel, db }) {
   const activityLogs = db.collection("activityLogs");
+  const holdStore = createReservationHoldStore({ db });
 
   const shape = (doc) => ({
     id: String(doc._id),
@@ -13,6 +16,7 @@ export function tableService({ tableModel, db }) {
     status: doc.status ?? "available",
     archived: !!doc.archived,
     createdAt: doc.createdAt instanceof Date ? doc.createdAt.toISOString() : null,
+    version: Number(doc.version || 1),
   });
 
   return {
@@ -130,18 +134,30 @@ export function tableService({ tableModel, db }) {
       return { ok: true, table: shape(fresh) };
     },
 
-    async publicList() {
+    // `held` marks a table another guest is filling the form for right now;
+    // `mine` tells that guest their own hold is still active. Held tables stay
+    // in the list so the UI can show them as "Ongoing reservation".
+    async publicList({ holdToken = "" } = {}) {
       const docs = await tableModel.list({
         status: "available",
         archived: { $ne: true },
       });
+      const holds = await holdStore.activeAll();
+      const mine = String(holdToken || "").trim();
       return {
         ok: true,
-        tables: docs.map((d) => ({
-          id: String(d._id),
-          name: d.name ?? "",
-          status: d.status ?? "available",
-        })),
+        tables: docs.map((d) => {
+          const id = String(d._id);
+          const hold = holds.get(id);
+          return {
+            id,
+            name: d.name ?? "",
+            status: d.status ?? "available",
+            held: !!hold,
+            mine: !!hold && !!mine && hold.owner === mine,
+            version: Number(d.version || 1),
+          };
+        }),
       };
     },
 
@@ -158,6 +174,7 @@ export function tableService({ tableModel, db }) {
           id: String(d._id),
           name: d.name ?? "",
           status: d.status ?? "available",
+          version: Number(d.version || 1),
         })),
       };
     },

@@ -47,30 +47,6 @@ const REGISTRY = [
     ],
   },
   {
-    key: "paymongo",
-    name: "PayMongo",
-    description: "GCash checkout for closed session bills",
-    available: true,
-    credentials: [
-      { name: "secretKey", label: "Secret key", required: true, secret: true },
-      {
-        name: "webhookSecret",
-        label: "Webhook signing secret (optional)",
-        required: false,
-        secret: true,
-      },
-    ],
-  },
-  {
-    key: "gemini",
-    name: "Google Gemini AI",
-    description: "AI assistance and intelligent automation services",
-    available: true,
-    credentials: [
-      { name: "apiKey", label: "Gemini API key", required: true, secret: true },
-    ],
-  },
-  {
     key: "receiptPdf",
     name: "PDF Receipt Export",
     description: "Customer receipt PDF preview and download",
@@ -82,13 +58,6 @@ const REGISTRY = [
     name: "CSV Report Export",
     description: "Income report CSV download on the Transactions page",
     available: true,
-    credentials: [],
-  },
-  {
-    key: "otp",
-    name: "OTP / email codes",
-    description: "Email verification codes (planned)",
-    available: false,
     credentials: [],
   },
 ];
@@ -137,23 +106,60 @@ const ENV_CREDENTIALS = {
       base: "RECAPTCHA_SECRET_KEY",
     },
   },
-  paymongo: {
-    secretKey: {
-      override: "PAYMONGO_SECRET_KEY_OVERRIDE",
-      base: "PAYMONGO_SECRET_KEY",
-    },
-    webhookSecret: {
-      override: "PAYMONGO_WEBHOOK_SECRET_OVERRIDE",
-      base: "PAYMONGO_WEBHOOK_SECRET",
-    },
-  },
-  gemini: {
-    apiKey: {
-      override: "GEMINI_API_KEY_OVERRIDE",
-      base: "GEMINI_API_KEY",
-    },
-  },
 };
+
+const AUTH_RATE_LIMIT_KEY = "authRateLimit";
+const AUTH_RATE_LIMIT_BOUNDS = {
+  minAttempts: 1,
+  maxAttempts: 100,
+  minWindowMinutes: 1,
+  maxWindowMinutes: 1440,
+};
+
+function authRateLimitError(message) {
+  const err = new Error(message);
+  err.status = 422;
+  return err;
+}
+
+function authRateLimitConfig(doc, defaults) {
+  if (!doc) return { ...defaults };
+  if (
+    !Number.isInteger(doc.maxAttempts) ||
+    doc.maxAttempts < AUTH_RATE_LIMIT_BOUNDS.minAttempts ||
+    doc.maxAttempts > AUTH_RATE_LIMIT_BOUNDS.maxAttempts ||
+    !Number.isInteger(doc.windowMinutes) ||
+    doc.windowMinutes < AUTH_RATE_LIMIT_BOUNDS.minWindowMinutes ||
+    doc.windowMinutes > AUTH_RATE_LIMIT_BOUNDS.maxWindowMinutes
+  ) {
+    throw new Error("stored login rate limit settings are invalid");
+  }
+  return {
+    limit: doc.maxAttempts,
+    windowMs: doc.windowMinutes * 60_000,
+  };
+}
+
+function authRateLimitView(config, doc = null, enabled = true) {
+  return {
+    maxAttempts: config.limit,
+    windowMinutes: config.windowMs / 60_000,
+    enabled,
+    updatedAt: doc && doc.updatedAt ? doc.updatedAt : null,
+    updatedBy: doc && doc.updatedBy ? doc.updatedBy : null,
+  };
+}
+
+/** Every `*_OVERRIDE` field Settings > API can write, with its integration. */
+function overrideEnvFields() {
+  const fields = [];
+  for (const [key, credentials] of Object.entries(ENV_CREDENTIALS)) {
+    for (const name of Object.keys(credentials)) {
+      fields.push({ key, name, override: credentials[name].override });
+    }
+  }
+  return fields;
+}
 
 // Secret credentials (`secret: true`) are stored encrypted with AES-256-GCM.
 // The box is created once per service factory call; a bad key fails startup
@@ -277,6 +283,39 @@ function effectiveDoc(key, doc) {
   };
 }
 
+/**
+ * Default on/off state when no settings document exists.
+ * `baseOnly` ignores the `*_OVERRIDE` values written by Settings > API, so
+ * "restore defaults" can rebuild the state from the original .env keys.
+ */
+function defaultEnabled(key, { baseOnly = false } = {}) {
+  const envValue = baseOnly ? baseEnvValue : resolvedEnvValue;
+  if (key === "googleMaps") return true;
+  // The built-in exports need no credentials, so they ship on. Turning one off
+  // is an explicit super-admin decision stored in the settings document.
+  if (key === "receiptPdf" || key === "csvExport") return true;
+  if (key === "googleAuth") {
+    // GOOGLE_CLIENT_ID (or its admin override) is the default client ID
+    // (parity with the archived PHP settings_default()). Without this the
+    // login page never shows the Google button on a fresh database. Only a
+    // well-formed client ID is published.
+    return isValidGoogleClientId(envValue("googleAuth", "clientId"));
+  }
+  if (key === "googleCalendar") {
+    return Boolean(
+      envValue("googleCalendar", "calendarId") &&
+        envValue("googleCalendar", "clientEmail") &&
+        envValue("googleCalendar", "privateKey")
+    );
+  }
+  if (key === "recaptcha") {
+    return Boolean(
+      envValue("recaptcha", "siteKey") && envValue("recaptcha", "secretKey")
+    );
+  }
+  return false;
+}
+
 function defaultDoc(key) {
   const reg = REGISTRY.find((r) => r.key === key);
   if (!reg) return { enabled: false, credentials: {} };
@@ -284,39 +323,7 @@ function defaultDoc(key) {
   for (const cred of reg.credentials) {
     credentials[cred.name] = { value: "", last4: "", source: "" };
   }
-  let enabled = false;
-  if (key === "googleMaps") enabled = true;
-  // The built-in exports need no credentials, so they ship on. Turning one off
-  // is an explicit super-admin decision stored in the settings document.
-  if (key === "receiptPdf" || key === "csvExport") enabled = true;
-  if (key === "googleAuth") {
-    // GOOGLE_CLIENT_ID (or its admin override) is the default client ID
-    // (parity with the archived PHP settings_default()). Without this the
-    // login page never shows the Google button on a fresh database. Only a
-    // well-formed client ID is published.
-    const cid = resolvedEnvValue("googleAuth", "clientId");
-    if (isValidGoogleClientId(cid)) enabled = true;
-  }
-  if (key === "googleCalendar") {
-    const calendarId = resolvedEnvValue("googleCalendar", "calendarId");
-    const clientEmail = resolvedEnvValue("googleCalendar", "clientEmail");
-    const privateKey = resolvedEnvValue("googleCalendar", "privateKey");
-    if (calendarId && clientEmail && privateKey) enabled = true;
-  }
-  if (key === "recaptcha") {
-    const siteKey = resolvedEnvValue("recaptcha", "siteKey");
-    const secretKey = resolvedEnvValue("recaptcha", "secretKey");
-    if (siteKey && secretKey) enabled = true;
-  }
-  if (key === "paymongo") {
-    // A secret key in .env is enough to make a fresh database usable; an
-    // existing settings document still owns the on/off switch.
-    if (resolvedEnvValue("paymongo", "secretKey")) enabled = true;
-  }
-  if (key === "gemini") {
-    if (resolvedEnvValue("gemini", "apiKey")) enabled = true;
-  }
-  return { enabled, credentials };
+  return { enabled: defaultEnabled(key), credentials };
 }
 
 function credentialHint(key, name, value) {
@@ -353,21 +360,20 @@ export function settingsService({
   googleCalendarFromEnv,
   settingsEncryptionKey,
   recaptchaFromEnv,
-  paymongoFromEnv,
-  geminiApiKeyFromEnv = "",
   twoFactorService = null,
   // Provider-side key check (integrationValidation.service.js). Optional so unit
   // tests and callers without network access can skip the live verification.
   integrationValidator = null,
   persistEnvValue = null,
+  defaultAuthRateLimit = { limit: 10, windowMs: 15 * 60_000 },
+  configureAuthRateLimit = null,
+  authRateLimitEnabled = true,
 }) {
   capturedEnv = {
     googleAuth: { clientId: String(googleClientIdFromEnv || "") },
     googleMaps: { apiKey: String(googleMapsApiKeyFromEnv || "") },
     googleCalendar: googleCalendarFromEnv || {},
     recaptcha: recaptchaFromEnv || {},
-    paymongo: paymongoFromEnv || {},
-    gemini: { apiKey: String(geminiApiKeyFromEnv || "") },
   };
   secretBox = createSecretBox(settingsEncryptionKey);
   return {
@@ -380,14 +386,12 @@ export function settingsService({
           "googleAuth",
           "googleMaps",
           "recaptcha",
-          "paymongo",
           "receiptPdf",
           "csvExport",
         ]);
         const auth = effectiveDoc("googleAuth", docs.googleAuth || null);
         const maps = effectiveDoc("googleMaps", docs.googleMaps || null);
         const recaptcha = effectiveDoc("recaptcha", docs.recaptcha || null);
-        const paymongo = effectiveDoc("paymongo", docs.paymongo || null);
         return {
           googleAuth: {
             enabled: auth.enabled,
@@ -403,8 +407,6 @@ export function settingsService({
             enabled: recaptcha.enabled,
             siteKey: recaptcha.enabled ? recaptcha.credentials.siteKey.value : "",
           },
-          // Cashier UI only needs the on/off flag; no PayMongo key is public.
-          paymongo: { enabled: paymongo.enabled },
           // On/off state for the built-in exports (no credentials, no secrets).
           exports: {
             receiptPdf: !!effectiveDoc("receiptPdf", docs.receiptPdf || null).enabled,
@@ -417,7 +419,6 @@ export function settingsService({
           googleAuth: { enabled: false, clientId: "" },
           googleMaps: { enabled: false, apiKey: "" },
           recaptcha: { enabled: false, siteKey: "" },
-          paymongo: { enabled: false },
           exports: { receiptPdf: false, csvExport: false },
         };
       }
@@ -447,6 +448,98 @@ export function settingsService({
           this.shape(reg.key, effectiveDoc(reg.key, docs[reg.key] || null))
         ),
       };
+    },
+    async initializeAuthRateLimit() {
+      const doc = await settingsModel.findOne(AUTH_RATE_LIMIT_KEY);
+      const config = authRateLimitConfig(doc, defaultAuthRateLimit);
+      if (typeof configureAuthRateLimit === "function") {
+        configureAuthRateLimit(config);
+      }
+      return authRateLimitView(config, doc, authRateLimitEnabled);
+    },
+    async getAuthRateLimit() {
+      const doc = await settingsModel.findOne(AUTH_RATE_LIMIT_KEY);
+      return authRateLimitView(
+        authRateLimitConfig(doc, defaultAuthRateLimit),
+        doc,
+        authRateLimitEnabled
+      );
+    },
+    async updateAuthRateLimit(data, actor = {}) {
+      if (!actor || actor.role !== "super_admin") {
+        const err = new Error("super administrator only");
+        err.status = 403;
+        throw err;
+      }
+      if (!data || typeof data !== "object" || Array.isArray(data)) {
+        throw authRateLimitError("login rate limit settings must be an object");
+      }
+      const { maxAttempts, windowMinutes } = data;
+      if (
+        !Number.isInteger(maxAttempts) ||
+        maxAttempts < AUTH_RATE_LIMIT_BOUNDS.minAttempts ||
+        maxAttempts > AUTH_RATE_LIMIT_BOUNDS.maxAttempts
+      ) {
+        throw authRateLimitError("maxAttempts must be an integer from 1 to 100");
+      }
+      if (
+        !Number.isInteger(windowMinutes) ||
+        windowMinutes < AUTH_RATE_LIMIT_BOUNDS.minWindowMinutes ||
+        windowMinutes > AUTH_RATE_LIMIT_BOUNDS.maxWindowMinutes
+      ) {
+        throw authRateLimitError("windowMinutes must be an integer from 1 to 1440");
+      }
+
+      const actorId = actor.id ? String(actor.id) : null;
+      const now = new Date();
+      const settingsColl = db.collection("settings");
+      const activityLogs = db.collection("activityLogs");
+      const update = {
+        $set: {
+          key: AUTH_RATE_LIMIT_KEY,
+          maxAttempts,
+          windowMinutes,
+          updatedAt: now,
+          updatedBy: actor.email || null,
+        },
+      };
+      const apply = async (session) => {
+        const doc = await settingsColl.findOneAndUpdate(
+          { key: AUTH_RATE_LIMIT_KEY },
+          update,
+          { upsert: true, returnDocument: "after", session }
+        );
+        if (!doc) throw new Error("login rate limit settings update returned no document");
+        await activityLogs.insertOne(
+          {
+            actorId,
+            action: "auth_rate_limit_update",
+            target: AUTH_RATE_LIMIT_KEY,
+            meta: { maxAttempts, windowMinutes },
+            at: now,
+          },
+          { session }
+        );
+        return doc;
+      };
+
+      let updatedDoc;
+      if (await hasTransactionSupport(mongoClient)) {
+        const session = mongoClient.startSession();
+        try {
+          updatedDoc = await session.withTransaction(() => apply(session));
+        } finally {
+          await session.endSession();
+        }
+      } else {
+        updatedDoc = await apply(null);
+      }
+
+      const config = authRateLimitConfig(updatedDoc, defaultAuthRateLimit);
+      if (typeof configureAuthRateLimit === "function") {
+        configureAuthRateLimit(config);
+      }
+      return authRateLimitView(config, updatedDoc, authRateLimitEnabled);
     },
     async calendarConfig() {
       try {
@@ -492,23 +585,6 @@ export function settingsService({
       };
     },
     /**
-     * Server-only PayMongo config (includes decrypted secret keys).
-     * PayMongo is only enabled when the required secret key is present; the
-     * webhook secret is optional so polling works without a public tunnel.
-     */
-    async paymongoConfig() {
-      const docs = await settingsModel.findMany(["paymongo"]);
-      const effective = effectiveDoc("paymongo", docs.paymongo || null);
-      return {
-        enabled: !!effective.enabled,
-        secretKey: String(effective.credentials.secretKey?.value || ""),
-        webhookSecret: String(effective.credentials.webhookSecret?.value || ""),
-      };
-    },
-    /**
-     * Server-only Google Gemini AI config (includes decrypted API key).
-     */
-    /**
      * Server-only on/off state for the built-in export features (PDF receipt
      * and CSV income report). No credentials are involved.
      */
@@ -522,14 +598,6 @@ export function settingsService({
       } catch {
         return { receiptPdf: false, csvExport: false };
       }
-    },
-    async geminiConfig() {
-      const docs = await settingsModel.findMany(["gemini"]);
-      const effective = effectiveDoc("gemini", docs.gemini || null);
-      return {
-        enabled: !!effective.enabled,
-        apiKey: String(effective.credentials.apiKey?.value || ""),
-      };
     },
     /**
      * settings_plan_update port: build field-level update plan.
@@ -693,18 +761,6 @@ export function settingsService({
         const err = new Error("reCAPTCHA keys contain no spaces and are at least 20 characters");
         err.status = 422;
         throw err;
-      }
-      if (key === "paymongo" && value !== "" && (/\s/.test(value) || value.length < 10)) {
-        const err = new Error("PayMongo keys contain no spaces and are at least 10 characters");
-        err.status = 422;
-        throw err;
-      }
-      if (key === "gemini" && name === "apiKey" && value !== "") {
-        if (/\s/.test(value) || value.length < 20) {
-          const err = new Error("Gemini API key must not contain whitespace and must be at least 20 characters");
-          err.status = 422;
-          throw err;
-        }
       }
       if (key === "googleCalendar" && name === "privateKey" && value !== "") {
         // A pasted service-account key that is not a real RSA PEM can never
@@ -937,6 +993,125 @@ export function settingsService({
         };
       }
       return shaped;
+    },
+
+    /**
+     * Restore every integration to its .env defaults.
+     * Clears the `*_OVERRIDE` fields written by Settings > API and removes the
+     * credentials and on/off state saved in the settings collection, so the
+     * original env keys decide the values and the default state again.
+     * Destructive, so it uses the same authenticator step-up as a credential
+     * change.
+     */
+    async resetToDefaults(actor = {}, codeInput = "") {
+      const actorRole = actor && actor.role;
+      if (actorRole !== "super_admin") {
+        const err = new Error("super administrator only");
+        err.status = 403;
+        throw err;
+      }
+      if (!twoFactorService || typeof twoFactorService.verifyStepUp !== "function") {
+        const err = new Error(
+          "two-factor verification is unavailable; credential changes are blocked"
+        );
+        err.status = 503;
+        throw err;
+      }
+      const actorId = actor && actor.id ? String(actor.id) : null;
+      if (!actorId) {
+        const err = new Error("super administrator only");
+        err.status = 403;
+        throw err;
+      }
+      const code = String(codeInput ?? "").replace(/\s+/g, "");
+      if (!/^\d{6}$/.test(code)) {
+        const err = new Error(
+          "enter the 6-digit code from your authenticator app to restore default API keys"
+        );
+        err.status = 422;
+        throw err;
+      }
+      await twoFactorService.verifyStepUp(actorId, code);
+
+      const settingsColl = db.collection("settings");
+      const activityLogs = db.collection("activityLogs");
+      const adminEmail = actor && actor.email ? actor.email : null;
+      const now = new Date();
+      const keys = REGISTRY.filter((reg) => reg.available).map((reg) => reg.key);
+
+      // Existing documents keep their key and audit fields, but lose every
+      // saved credential and return to the base-env default on/off state.
+      const operations = keys.map((key) => ({
+        updateOne: {
+          filter: { key },
+          update: {
+            $unset: { credentials: "" },
+            $set: {
+              enabled: defaultEnabled(key, { baseOnly: true }),
+              updatedAt: now,
+              updatedBy: adminEmail,
+            },
+          },
+        },
+      }));
+
+      const apply = async (session) => {
+        if (operations.length > 0) {
+          await settingsColl.bulkWrite(operations, { session });
+        }
+        await activityLogs.insertOne(
+          {
+            actorId,
+            action: "integration_reset_default",
+            target: "all",
+            meta: {
+              role: actorRole,
+              integrations: keys.length,
+            },
+            at: now,
+          },
+          { session }
+        );
+      };
+
+      if (await hasTransactionSupport(mongoClient)) {
+        const session = mongoClient.startSession();
+        try {
+          await session.withTransaction(() => apply(session));
+        } finally {
+          await session.endSession();
+        }
+      } else {
+        await apply(null);
+      }
+
+      // Only after the settings documents committed: clear the values written
+      // by Settings > API so the normal env keys apply again. persistEnvValue
+      // updates process.env immediately; a failed disk write is logged but the
+      // running server still falls back to the default value.
+      const cleared = [];
+      for (const { override } of overrideEnvFields()) {
+        if (!String(process.env[override] || "").trim()) continue;
+        cleared.push(override);
+        if (typeof persistEnvValue !== "function") {
+          process.env[override] = "";
+          continue;
+        }
+        try {
+          await persistEnvValue(override, "");
+        } catch (err) {
+          process.env[override] = "";
+          // eslint-disable-next-line no-console
+          console.warn(
+            `[gamehub] could not clear ${override} in .env: ${
+              err && err.message ? err.message : err
+            }`
+          );
+        }
+      }
+
+      const data = await this.superAdminIntegrations();
+      return { ...data, clearedOverrides: cleared };
     },
 
     /** Shape for admins: activation state, never credentials. */

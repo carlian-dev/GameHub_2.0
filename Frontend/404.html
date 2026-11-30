@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<!--
+  404.html — Page not found.
+  Midnight Brass design: full-viewport dark scene with a billiard-themed
+  illustration (SVG cue ball + scattered balls), brass accent, and a clear
+  "Back to home" CTA. Shares css/styles.css tokens and the theme toggle so
+  it feels like part of the app. No API calls.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#08111F" />
+  <title>Page Not Found — GameHub</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,600;1,9..144,500&family=Poppins:wght@400;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/styles.css" />
+  <script>
+    try {
+      document.documentElement.setAttribute(
+        "data-theme",
+        localStorage.getItem("gh-theme") || "light"
+      );
+    } catch (e) { /* private mode */ }
+  </script>
+</head>
+<body class="error-page" id="top">
+  <!-- Full-screen dark scene -->
+  <div class="error-scene">
+
+    <!-- Minimal nav: brand + theme toggle only -->
+    <header class="nav">
+      <a class="brand" href="/" aria-label="GameHub home">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <circle cx="16" cy="16" r="13" fill="none" stroke="#F7F2E6" stroke-width="2" />
+          <circle cx="16" cy="16" r="4" fill="#D8B65C" />
+          <path d="M16 3v6M16 23v6M3 16h6M23 16h6" stroke="#F7F2E6" stroke-width="2" />
+        </svg>
+        <span class="brand-text">
+          <span class="brand-name">GameHub</span>
+          <span class="brand-tag">Billiard Hall and Sport Bar</span>
+        </span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="/">Home</a>
+        <a href="reserve/">Tables</a>
+      </nav>
+      <button class="theme-icon" aria-label="Toggle theme">
+        <svg class="ic-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M20 13.2A8.2 8.2 0 1 1 10.8 4 6.6 6.6 0 0 0 20 13.2Z" /></svg>
+        <svg class="ic-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="4" /><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M19.1 4.9l-1.8 1.8M6.7 17.3l-1.8 1.8" /></svg>
+      </button>
+    </header>
+
+    <main class="error-body">
+      <!-- Billiard table illustration: scattered balls on felt -->
+      <div class="error-illustration" aria-hidden="true">
+        <svg class="error-table-svg" viewBox="0 0 400 240" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <!-- Table felt -->
+          <rect x="20" y="20" width="360" height="200" rx="18" fill="#0E5C3A" opacity="0.35" />
+          <rect x="20" y="20" width="360" height="200" rx="18" fill="none" stroke="#1A7A50" stroke-width="2" opacity="0.5" />
+          <!-- Corner pockets -->
+          <circle cx="34" cy="34" r="10" fill="#08111F" opacity="0.7" />
+          <circle cx="366" cy="34" r="10" fill="#08111F" opacity="0.7" />
+          <circle cx="34" cy="206" r="10" fill="#08111F" opacity="0.7" />
+          <circle cx="366" cy="206" r="10" fill="#08111F" opacity="0.7" />
+          <!-- Side pockets -->
+          <ellipse cx="200" cy="22" rx="12" ry="8" fill="#08111F" opacity="0.7" />
+          <ellipse cx="200" cy="218" rx="12" ry="8" fill="#08111F" opacity="0.7" />
+
+          <!-- Scattered balls -->
+          <circle cx="130" cy="90" r="12" fill="#B3261E" opacity="0.9" />
+          <circle cx="130" cy="90" r="12" fill="url(#ballShine)" />
+          <circle cx="210" cy="145" r="12" fill="#2050A0" opacity="0.9" />
+          <circle cx="210" cy="145" r="12" fill="url(#ballShine)" />
+          <circle cx="280" cy="100" r="12" fill="#D8B65C" opacity="0.9" />
+          <circle cx="280" cy="100" r="12" fill="url(#ballShine)" />
+          <circle cx="170" cy="165" r="12" fill="#6B2D8B" opacity="0.9" />
+          <circle cx="170" cy="165" r="12" fill="url(#ballShine)" />
+          <circle cx="310" cy="160" r="12" fill="#E07020" opacity="0.9" />
+          <circle cx="310" cy="160" r="12" fill="url(#ballShine)" />
+
+          <!-- Cue ball (white, prominent) — the "lost" ball -->
+          <circle cx="90" cy="170" r="14" fill="#F7F2E6" opacity="0.95" />
+          <circle cx="90" cy="170" r="14" fill="url(#ballShine)" />
+          <!-- The "?" on the cue ball -->
+          <text x="90" y="176" text-anchor="middle" fill="#08111F" font-family="Fraunces, Georgia, serif" font-size="16" font-weight="600" opacity="0.6">?</text>
+
+          <!-- Cue stick going off-table (the "miss") -->
+          <line x1="88" y1="168" x2="-20" y2="60" stroke="#C8A850" stroke-width="3" stroke-linecap="round" opacity="0.5" />
+
+          <!-- Ball shine gradient -->
+          <defs>
+            <radialGradient id="ballShine" cx="0.35" cy="0.3" r="0.65">
+              <stop offset="0%" stop-color="white" stop-opacity="0.35" />
+              <stop offset="100%" stop-color="white" stop-opacity="0" />
+            </radialGradient>
+          </defs>
+        </svg>
+      </div>
+
+      <!-- Copy -->
+      <p class="error-eyebrow"><span></span>Foul shot<span></span></p>
+      <h1 class="error-code">4<span class="error-ball">
+        <svg viewBox="0 0 48 48" aria-hidden="true">
+          <circle cx="24" cy="24" r="22" fill="#F7F2E6" />
+          <circle cx="24" cy="24" r="22" fill="url(#cueBallShine)" />
+          <circle cx="24" cy="24" r="8" fill="none" stroke="#08111F" stroke-width="1.2" opacity="0.18" />
+          <defs>
+            <radialGradient id="cueBallShine" cx="0.38" cy="0.32" r="0.6">
+              <stop offset="0%" stop-color="white" stop-opacity="0.5" />
+              <stop offset="100%" stop-color="white" stop-opacity="0" />
+            </radialGradient>
+          </defs>
+        </svg>
+      </span>4</h1>
+      <h2 class="error-title">Page not found</h2>
+      <p class="error-message">Looks like this shot went off the table.<br />The page you're looking for doesn't exist or has been moved.</p>
+      <div class="error-actions">
+        <a class="btn btn-solid" href="/">Back to home</a>
+        <a class="btn btn-ghost" href="reserve/">View tables</a>
+      </div>
+    </main>
+
+    <footer class="error-footer">
+      <span class="footer-copy">© 2026 GameHub</span>
+    </footer>
+  </div>
+
+  <script src="js/theme.js"></script>
+</body>
+</html>

@@ -23,6 +23,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,600;1,9..144,500&family=Poppins:wght@400;600;700&display=swap" rel="stylesheet" />
   <link rel="preload" as="image" href="assets/hero-billiards.jpg" fetchpriority="high" />
+  <link rel="preload" as="image" href="assets/Logo.jpg" />
   <link rel="stylesheet" href="css/styles.css" />
   <script>
     // Apply the saved theme before first paint so dark mode never flashes ivory.
@@ -65,7 +66,7 @@
         <a href="#top">Home</a>
         <a href="reserve/#tables">Tables</a>
         <a href="#location">Location</a>
-        <a class="nav-cta" href="reserve/#reserve">Reserve Now</a>
+        <a class="nav-cta" href="reserve/#reserve">Reserve now</a>
       </nav>
       <button class="nav-toggle" id="navToggle" aria-label="Open menu" aria-expanded="false" aria-controls="navLinks">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
@@ -82,8 +83,8 @@
         <h1>Where every<br />shot <em>counts.</em></h1>
         <p class="lede">Premium billiard tables, real-time availability, and seamless reservations — all in one place.</p>
         <p class="cta">
-          <a class="btn btn-solid" href="reserve/#tables">View Tables</a>
-          <a class="btn btn-ghost" href="reserve/#reserve">Reserve Now</a>
+          <a class="btn btn-solid" href="reserve/#tables">View tables</a>
+          <a class="btn btn-ghost" href="reserve/#reserve">Reserve now</a>
         </p>
         <p class="hero-meta">
           <span>Open daily · 8:00 AM – 10:00 PM</span>
@@ -127,7 +128,7 @@
         <p class="location-address">Rooftop, Paz Building, San Isidro St, Malaybalay City, Bukidnon</p>
         <p class="location-hours">Open daily · 8:00 AM – 10:00 PM</p>
         <a class="findus-link" href="https://www.google.com/maps/search/?api=1&amp;query=8.1530406,125.1300626" target="_blank" rel="noopener">
-          Open in Google Maps
+          Open in Maps
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9" /></svg>
         </a>
         <div class="map-frame" id="mapFrame" hidden></div>
@@ -166,11 +167,18 @@
         </span>
       </a>
       <p class="footer-meta">Rooftop, Paz Building, San Isidro St, Malaybalay City, Bukidnon<br />Open daily · 8:00 AM – 10:00 PM</p>
+      <nav class="footer-links" aria-label="Policies and support">
+        <a href="legal/terms.html">Terms and Conditions</a>
+        <a href="legal/privacy.html">Privacy Policy</a>
+        <a href="legal/help.html">Help and FAQ</a>
+        <a href="mailto:jamespepito833@gmail.com">Contact support</a>
+      </nav>
       <span class="footer-copy">© 2026 GameHub</span>
     </div>
   </footer>
 
   <script src="js/config.js"></script>
+  <script src="js/loading.js"></script>
   <script src="js/api.js"></script>
   <script src="js/location-map.js"></script>
   <script src="js/theme.js"></script>

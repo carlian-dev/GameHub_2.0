@@ -4,6 +4,7 @@
 import { ObjectId } from "mongodb";
 import { round2 } from "../utils/numbers.js";
 import { fnbTotalOf } from "../utils/billing.js";
+import { createReservationHoldStore } from "../utils/reservationHold.js";
 
 const RATE_FALLBACK = 140;
 const MIN_DURATION = 60;
@@ -58,8 +59,11 @@ export function sessionService({
   db,
 }) {
   const sessionsColl = db.collection("sessions");
+  // A guest form hold on a table is meaningless once staff occupy it.
+  const holdStore = createReservationHoldStore({ db });
   const tablesColl = db.collection("tables");
   const usersColl = db.collection("users");
+  const reservationsColl = db.collection("reservations");
   const activityLogs = db.collection("activityLogs");
 
   return {
@@ -143,14 +147,15 @@ export function sessionService({
           rateType: d.rateType ?? null,
           closedAt:
             d.closedAt instanceof Date ? d.closedAt.toISOString() : null,
+          reservationRef: d.reservationRef ?? null,
           fnbTotal: fnbTotalOf(d),
           fnbLineCount: Array.isArray(d.fnbOrders) ? d.fnbOrders.length : 0,
         })),
       };
     },
 
-    /** POST /api/cashier/sessions — start a walk-in session. */
-    async start({ tableId, customerName, durationMinutes, hours, minutes },
+    /** POST /api/cashier/sessions — start a walk-in session or a reservation check-in. */
+    async start({ tableId, customerName, durationMinutes, hours, minutes, reservationRef },
       actor) {
       if (!tableId || !/^[0-9a-fA-F]{24}$/.test(String(tableId))) {
         const err = new Error("tableId is required");
@@ -191,9 +196,16 @@ export function sessionService({
         err.status = 422;
         throw err;
       }
-      if ((table.status ?? "available") !== "available") {
+      const reservationRefText = String(reservationRef || "").trim();
+      const tableStatus = table.status ?? "available";
+      // A reservation's table may already be flagged "reserved" by an admin;
+      // that is exactly the table this booking is allowed to occupy now.
+      const canOccupy =
+        tableStatus === "available" ||
+        (reservationRefText !== "" && tableStatus === "reserved");
+      if (!canOccupy) {
         const err = new Error(
-          `table is not available (current: ${table.status ?? "?"})`
+          `table is not available (current: ${tableStatus || "?"})`
         );
         err.status = 409;
         throw err;
@@ -236,13 +248,15 @@ export function sessionService({
         status: "active",
         pricePerHour: price,
         rateType: rateType,
+        reservationRef: reservationRefText || null,
         createdAt: start,
         updatedAt: start,
       });
       await tablesColl.updateOne(
         { _id: oid },
-        { $set: { status: "occupied" } }
+        { $set: { status: "occupied" }, $inc: { version: 1 } }
       );
+      await holdStore.releaseAny(tableId);
       await activityLogs.insertOne({
         actorId,
         action: "session_start",
@@ -306,6 +320,7 @@ export function sessionService({
         plannedMinutes: newPlanned,
         updatedAt: new Date(),
       });
+      await syncLinkedReservationEnd(doc, newEnd);
       const actorId = actor && actor.id ? String(actor.id) : "";
       await activityLogs.insertOne({
         actorId,
@@ -347,6 +362,7 @@ export function sessionService({
         updatedAt: now,
       });
       await freeTable(doc.tableId);
+      await completeLinkedReservation(doc, closedAt);
       const actorId = actor && actor.id ? String(actor.id) : "";
       await activityLogs.insertOne({
         actorId,
@@ -392,6 +408,7 @@ export function sessionService({
         updatedAt: now,
       });
       await freeTable(doc.tableId);
+      await releaseLinkedReservation(doc, now);
       const actorId = actor && actor.id ? String(actor.id) : "";
       await activityLogs.insertOne({
         actorId,
@@ -415,7 +432,7 @@ export function sessionService({
         status: "active",
         endTime: { $type: "date", $lte: now },
       })
-      .project({ _id: 1, tableId: 1, endTime: 1 })
+      .project({ _id: 1, tableId: 1, endTime: 1, reservationRef: 1 })
       .toArray();
     let closed = 0;
     for (const doc of expired) {
@@ -437,10 +454,12 @@ export function sessionService({
           autoEnded: true,
           updatedAt: now,
         },
+        $inc: { version: 1 },
       }
     );
     if (res.modifiedCount !== 1) return false;
     await freeTable(doc.tableId);
+    await completeLinkedReservation(doc, closedAt);
     await activityLogs.insertOne({
       actorId: "system",
       action: AUTO_END_ACTION,
@@ -448,6 +467,76 @@ export function sessionService({
       at: now,
     });
     return true;
+  }
+
+  // A reservation that opened a session is "checked-in" while it runs.
+  // Ending the session completes the booking; voiding it returns the booking
+  // to accepted so the cashier can start it again (mistake recovery).
+  async function completeLinkedReservation(doc, when) {
+    if (!doc || !doc.reservationRef) return;
+    try {
+      await reservationsColl.updateOne(
+        { ref: doc.reservationRef, status: "checked-in" },
+        {
+          $set: {
+            status: "completed",
+            completedAt: when instanceof Date ? when : new Date(),
+            updatedAt: new Date(),
+          },
+          $inc: { version: 1 },
+        }
+      );
+    } catch (e) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        "[gamehub] reservation complete failed:",
+        e && e.message ? e.message : e
+      );
+    }
+  }
+
+  async function syncLinkedReservationEnd(doc, newEnd) {
+    if (!doc || !doc.reservationRef) return;
+    try {
+      await reservationsColl.updateOne(
+        { ref: doc.reservationRef, status: "checked-in" },
+        {
+          $set: { sessionEndsAt: newEnd, updatedAt: new Date() },
+          $inc: { version: 1 },
+        }
+      );
+    } catch (e) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        "[gamehub] reservation end sync failed:",
+        e && e.message ? e.message : e
+      );
+    }
+  }
+
+  async function releaseLinkedReservation(doc, now) {
+    if (!doc || !doc.reservationRef) return;
+    try {
+      await reservationsColl.updateOne(
+        { ref: doc.reservationRef, status: "checked-in" },
+        {
+          $set: { status: "accepted", updatedAt: now },
+          $unset: {
+            checkedInAt: "",
+            checkedInBy: "",
+            sessionId: "",
+            sessionEndsAt: "",
+          },
+          $inc: { version: 1 },
+        }
+      );
+    } catch (e) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        "[gamehub] reservation reopen failed:",
+        e && e.message ? e.message : e
+      );
+    }
   }
 
   async function freeTable(tableId) {
@@ -459,7 +548,10 @@ export function sessionService({
     const t = await tablesColl.findOne({ _id: tableId });
     if (!t || t.archived) return;
     if (t.status === "occupied") {
-      await tablesColl.updateOne({ _id: tableId }, { $set: { status: "available" } });
+      await tablesColl.updateOne(
+        { _id: tableId },
+        { $set: { status: "available" }, $inc: { version: 1 } }
+      );
     }
   }
 
@@ -481,8 +573,10 @@ export function sessionService({
       rateType: doc.rateType ?? null,
       closedAt:
         doc.closedAt instanceof Date ? doc.closedAt.toISOString() : null,
+      reservationRef: doc.reservationRef ?? null,
       fnbTotal: fnbTotalOf(doc),
       fnbLineCount: Array.isArray(doc.fnbOrders) ? doc.fnbOrders.length : 0,
+      version: Number(doc.version || 1),
     };
   }
 }

@@ -9,7 +9,7 @@
 // cache (patchRow) and reconcile on response — success converges quietly +
 // toast, failure restores the snapshot + error toast. In-flight rows dim.
 // All strings are written with textContent (never interpolated into innerHTML).
-let tab = "all";
+let tab = "available";
 let lastRows = [];
 let lastSessions = [];
 function createSessionBar(startTime, endTime, plannedMinutes = 60) {
@@ -70,9 +70,9 @@ async function guard() {
   try {
     const me = await getMe();
     if (me.role !== "admin") { location.href = staffHome(me.role); return null; }
-    const name = me.email || "admin";
+    const name = me.displayName || me.email || me.username || "admin";
     document.getElementById("who").textContent = name;
-    document.getElementById("avatar").textContent = name.charAt(0).toUpperCase();
+    dashRenderAvatar("avatar", { name, avatarUrl: me.avatarUrl, fallbackLetter: "A" });
     return me;
   } catch { location.href = "../auth/login.html"; return null; }
 }

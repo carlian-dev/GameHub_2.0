@@ -1,9 +1,18 @@
 // src/function/super-admin/integrations.js - super admin integration control.
 // Pair: integrations.html <-> /api/super-admin/settings/integrations.
+// Login protection lives on login-protection.html; the authenticator device
+// panel at the bottom of this page lives in security.js.
 // Guard: role=super_admin stays; admin/cashier go to their dashboards and
 // guests go to login. This role owns both the on/off switch and the credentials.
 // Credential values are always replaced blind: the API only returns masked hints.
 (function () {
+  // Older links pointed at #loginProtection on this page. Forward them to the
+  // standalone page instead of loading the wrong content.
+  if (location.hash === "#loginProtection") {
+    location.replace("./login-protection.html");
+    return;
+  }
+
   const msg = document.getElementById("msg");
   const list = document.getElementById("apiList");
   let loading = false;
@@ -71,16 +80,12 @@
       message += " Accepted reservations will no longer create calendar events.";
     } else if (integration.key === "recaptcha") {
       message += " Staff login, cashier signup and reservations will stop showing the bot check.";
-    } else if (integration.key === "paymongo") {
-      message += " Cashiers will no longer be able to create GCash online payment links for session bills.";
     } else if (integration.key === "receiptPdf") {
       message +=
         " Cashiers and administrators will no longer be able to preview or download customer receipt PDFs.";
     } else if (integration.key === "csvExport") {
       message +=
         " Administrators will no longer be able to export the income report as CSV.";
-    } else if (integration.key === "gemini") {
-      message += " Google Gemini AI features and assistant services will be disabled.";
     }
     return message;
   }
@@ -150,21 +155,98 @@
   /**
    * Credential changes are step-up protected: the server requires a current
    * authenticator code, which cannot exist until an app is paired. Point the
-   * super admin at the Security panel instead of letting the save fail with 409.
+   * super admin at the authenticator panel below instead of letting the save
+   * fail with 409.
    */
   function requireAuthenticator() {
     if (tfaPaired !== false) return true;
     dashToast(
-      "Pair an authenticator app in the Security panel below before changing API keys.",
+      "Pair an authenticator app in the Authenticator app (2FA) section below before changing API keys.",
       "err",
       { title: "Authenticator required", timeout: 7000 }
     );
-    document.getElementById("security")?.scrollIntoView({
+    document.getElementById("authenticator")?.scrollIntoView({
       behavior: "smooth",
       block: "start",
     });
     return false;
   }
+
+  /**
+   * The authenticator panel below owns pairing, but this page still needs the
+   * paired/not paired state so a credential edit can be stopped before the
+   * server 409s. A failed lookup leaves it null (unknown) and lets the server
+   * decide.
+   */
+  async function loadAuthenticatorState() {
+    try {
+      const status = await getSuperAdminTwoFactor();
+      tfaPaired = !!(status && status.enabled);
+    } catch {
+      tfaPaired = null;
+    }
+  }
+
+  /**
+   * Restore every integration to its base .env values: clears the *_OVERRIDE
+   * fields and every credential/toggle saved from this page. Destructive, so
+   * it needs an explicit confirmation and the same authenticator step-up as a
+   * credential change.
+   */
+  const resetBtn = document.getElementById("resetDefaults");
+  const resetLoading = document.getElementById("resetLoading");
+
+  async function resetDefaults() {
+    if (!requireAuthenticator()) return;
+    const ok = await dashConfirm(
+      "Restore every API integration to its server/.env defaults? API keys saved here (the *_OVERRIDE values) and the credentials and on/off changes stored in the database will be cleared, so the original .env keys apply again. This cannot be undone.",
+      "Restore API defaults?"
+    );
+    if (!ok) return;
+    const code = await promptAuthenticatorCode("Restore API defaults");
+    if (!code) return;
+
+    if (resetBtn) {
+      resetBtn.disabled = true;
+      resetBtn.setAttribute("aria-busy", "true");
+    }
+    if (resetLoading) resetLoading.hidden = false;
+    setMsg("");
+    try {
+      const res = await resetSuperAdminIntegrations(code);
+      const integrations =
+        res && Array.isArray(res.integrations) ? res.integrations : null;
+      if (integrations && list) {
+        list.replaceChildren();
+        integrations.forEach((integration) => list.appendChild(cardFor(integration)));
+      } else {
+        await load();
+      }
+      const cleared = Number(res && res.clearedOverrides);
+      const extra =
+        Number.isFinite(cleared) && cleared > 0
+          ? ` ${cleared} saved key${cleared === 1 ? " was" : "s were"} cleared.`
+          : "";
+      dashToast(
+        `Every integration is back to its server/.env defaults.${extra}`,
+        "ok",
+        { title: "Defaults restored", timeout: 5400 }
+      );
+    } catch (e) {
+      const message =
+        e && e.message ? String(e.message) : "The defaults could not be restored.";
+      setMsg(message, "err");
+      dashToast(message, "err", { title: "Not restored", timeout: 8000 });
+    } finally {
+      if (resetBtn) {
+        resetBtn.disabled = false;
+        resetBtn.removeAttribute("aria-busy");
+      }
+      if (resetLoading) resetLoading.hidden = true;
+    }
+  }
+
+  resetBtn?.addEventListener("click", resetDefaults);
 
   // ---- Credential rows (add / replace / clear) ----
   function credentialRow(card, integration, cred) {
@@ -410,171 +492,6 @@
     }
   }
 
-  // --- Authenticator app (2FA) ---
-  const tfaStatus = document.getElementById("tfaStatus");
-  const tfaNote = document.getElementById("tfaNote");
-  const tfaActions = document.getElementById("tfaActions");
-  const tfaSetup = document.getElementById("tfaSetup");
-  const tfaSetupCode = document.getElementById("tfaSetupCode");
-  const tfaMsgEl = document.getElementById("tfaSecurityMsg");
-
-  function tfaSetMsg(text, kind = "") {
-    if (!tfaMsgEl) return;
-    tfaMsgEl.textContent = text || "";
-    tfaMsgEl.className = `security-msg${kind ? ` is-${kind}` : ""}`;
-  }
-
-  function renderSecurity(status) {
-    const enabled = !!(status && status.enabled);
-    tfaPaired = enabled;
-    if (tfaStatus) {
-      tfaStatus.textContent = enabled ? "Enabled" : "Off";
-      tfaStatus.className = `settings-badge ${enabled ? "is-active" : "is-declined"}`;
-    }
-    if (tfaNote) {
-      if (enabled) {
-        const enrolled = status.enrolledAt
-          ? ` Enrolled ${formatDate(status.enrolledAt)}.`
-          : "";
-        const used = status.lastUsedAt
-          ? ` Last used ${formatDate(status.lastUsedAt)}.`
-          : "";
-        tfaNote.textContent =
-          `An authenticator app is paired. It is required when adding, replacing or clearing an API credential.${enrolled}${used}`;
-      } else {
-        tfaNote.textContent =
-          "2FA is off. Pair an authenticator app before adding, replacing or clearing API keys. Sign-in does not require it.";
-      }
-    }
-    if (tfaActions) tfaActions.hidden = false;
-    if (tfaSetup) tfaSetup.hidden = true;
-    const reenroll = document.getElementById("tfaReenroll");
-    const disable = document.getElementById("tfaDisable");
-    if (reenroll) reenroll.textContent = enabled ? "Set up a new device" : "Set up authenticator";
-    if (disable) disable.hidden = !enabled;
-  }
-
-  async function loadSecurity() {
-    try {
-      const status = await getSuperAdminTwoFactor();
-      renderSecurity(status);
-    } catch (e) {
-      if (tfaStatus) {
-        tfaStatus.textContent = "Unavailable";
-        tfaStatus.className = "settings-badge is-declined";
-      }
-      tfaSetMsg(e.message, "err");
-    }
-  }
-
-  async function beginSecuritySetup() {
-    let code = "";
-    if (tfaPaired) {
-      const entered = await dashPrompt(
-        "Enter the current 6-digit code from your authenticator app before pairing a new device.",
-        "6-digit code",
-        "",
-        "Set up a new device"
-      );
-      if (entered === null) return;
-      code = String(entered).replace(/\D/g, "");
-      if (code.length !== 6) {
-        tfaSetMsg("Enter the current 6-digit code from your authenticator app.", "err");
-        return;
-      }
-    }
-    const btn = document.getElementById("tfaReenroll");
-    if (btn) btn.disabled = true;
-    tfaSetMsg("Preparing your QR code…");
-    try {
-      const data = await setupSuperAdminTwoFactor(code);
-      document.getElementById("tfaSetupQr").src = data.qrDataUrl;
-      document.getElementById("tfaSetupSecret").textContent =
-        String(data.secret || "").match(/.{1,4}/g)?.join(" ") || data.secret;
-      tfaSetup.hidden = false;
-      tfaActions.hidden = true;
-      tfaSetupCode.value = "";
-      tfaSetMsg("Scan the QR code, then enter the 6-digit code to confirm.", "ok");
-      document.getElementById("tfaSetup").scrollIntoView({
-        behavior: "smooth",
-        block: "nearest",
-      });
-      tfaSetupCode.focus();
-    } catch (e) {
-      tfaSetMsg(e.message, "err");
-    } finally {
-      if (btn) btn.disabled = false;
-    }
-  }
-
-  function cancelSecuritySetup() {
-    if (tfaSetup) tfaSetup.hidden = true;
-    if (tfaActions) tfaActions.hidden = false;
-    tfaSetMsg("");
-  }
-
-  async function enableSecurity(event) {
-    event.preventDefault();
-    const code = tfaSetupCode.value.replace(/\D/g, "");
-    if (code.length !== 6) {
-      tfaSetMsg("Enter the 6-digit code from your authenticator app.", "err");
-      tfaSetupCode.focus();
-      return;
-    }
-    const btn = document.getElementById("tfaEnable");
-    if (btn) btn.disabled = true;
-    tfaSetMsg("Verifying…");
-    try {
-      const status = await enableSuperAdminTwoFactor(code);
-      renderSecurity(status);
-      tfaSetMsg("Authenticator app confirmed. You’ll use it when changing API keys.", "ok");
-      dashToast("Two-factor authentication is on.", "ok");
-    } catch (e) {
-      tfaSetMsg(e.message, "err");
-      tfaSetupCode.value = "";
-      tfaSetupCode.focus();
-    } finally {
-      if (btn) btn.disabled = false;
-    }
-  }
-
-  async function disableSecurity() {
-    const entered = await dashPrompt(
-      "Enter the current 6-digit code from your authenticator app. Turning 2FA off blocks API key changes until you pair an app again.",
-      "6-digit code",
-      "",
-      "Turn off two-factor authentication"
-    );
-    if (entered === null) return;
-    const code = String(entered).replace(/\D/g, "");
-    if (code.length !== 6) {
-      tfaSetMsg("Enter the current 6-digit code to turn 2FA off.", "err");
-      return;
-    }
-    const btn = document.getElementById("tfaDisable");
-    if (btn) btn.disabled = true;
-    tfaSetMsg("Turning off 2FA…");
-    try {
-      const status = await disableSuperAdminTwoFactor(code);
-      renderSecurity(status);
-      tfaSetMsg("2FA is off. Pair an authenticator before changing API keys.", "ok");
-      dashToast("Two-factor authentication is off.", "ok");
-    } catch (e) {
-      tfaSetMsg(e.message, "err");
-    } finally {
-      if (btn) btn.disabled = false;
-    }
-  }
-
-  document.getElementById("tfaReenroll")?.addEventListener("click", beginSecuritySetup);
-  document.getElementById("tfaCancelSetup")?.addEventListener("click", cancelSecuritySetup);
-  document.getElementById("tfaDisable")?.addEventListener("click", disableSecurity);
-  document.getElementById("tfaEnableForm")?.addEventListener("submit", enableSecurity);
-  tfaSetupCode?.addEventListener("input", (e) => {
-    const digits = e.currentTarget.value.replace(/\D/g, "").slice(0, 6);
-    if (e.currentTarget.value !== digits) e.currentTarget.value = digits;
-  });
-
   (async () => {
     try {
       const me = await getMe();
@@ -584,11 +501,9 @@
       }
       const displayName = me.displayName || me.email || me.username || "Super admin";
       document.getElementById("who").textContent = displayName;
-      document.getElementById("avatar").textContent =
-        String(displayName).trim().charAt(0).toUpperCase() || "S";
+      dashRenderAvatar("avatar", { name: displayName, avatarUrl: me.avatarUrl, fallbackLetter: "S" });
       setMsg("");
-      await load();
-      await loadSecurity();
+      await Promise.all([load(), loadAuthenticatorState()]);
     } catch (e) {
       setMsg(`${e.message} - redirecting to login.`, "err");
       setTimeout(() => { location.href = "../auth/login.html"; }, 1400);

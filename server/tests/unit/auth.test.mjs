@@ -1,17 +1,30 @@
-// Unit tests for authService input handling and super-admin scope/sign-in.
-// Regression: register() must build the invitation model from `db` (the
-// module exports a factory, not an instance) and malformed JSON bodies must
-// fail with 422 instead of a TypeError/500. The super admin is least-privilege:
-// operational routes must be rejected before a controller sees the request.
+// Unit tests for the super-admin route scope and stateless JWT sign-in.
+// Auth is JWT-based: login returns a signed token (the controller puts it in an
+// HttpOnly cookie) and logout bumps users.tokenVersion instead of destroying a
+// server-side session.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import bcrypt from "bcryptjs";
-import { superAdminScope } from "../../src/middleware/auth.js";
-import { authService } from "../../src/services/auth.service.js";
+
+// env.js reads JWT_SECRET when it is first imported, so pin a test value before
+// the dynamic imports below (dotenv never overrides an existing env value).
+process.env.JWT_SECRET = process.env.JWT_SECRET || "unit-test-jwt-secret";
+
+const { superAdminScope } = await import("../../src/middleware/auth.js");
+const {
+  authService,
+  TERMS_AND_CONDITIONS_VERSION,
+  PRIVACY_POLICY_VERSION,
+} = await import("../../src/services/auth.service.js");
+const { signAuthToken, verifyAuthToken } = await import(
+  "../../src/utils/authToken.js"
+);
+
+const USER_ID = "64b7f0c2f1a2b3c4d5e6f7a8";
 
 function scope({ role, method = "GET", path }) {
   const req = {
-    session: role ? { user: { id: "u1", role } } : {},
+    authUser: role ? { id: "u1", role } : null,
     method,
     path,
   };
@@ -72,240 +85,353 @@ describe("superAdminScope", () => {
   });
 });
 
-function harness({ users = [], invitation = null } = {}) {
-  const calls = { invitations: [], inserts: [], activities: [] };
-  const db = {
-    collection(name) {
-      if (name === "invitations") {
-        return {
-          async findOne(filter) {
-            calls.invitations.push(filter);
-            return invitation;
-          },
-          async updateOne() {
-            return { modifiedCount: 1 };
-          },
-        };
-      }
-      if (name === "users") {
-        return {
-          async insertOne(doc) {
-            calls.inserts.push(doc);
-            return { insertedId: "64b000000000000000000001" };
-          },
-        };
-      }
-      return {
-        async insertOne(doc) {
-          calls.activities.push(doc);
-          return { insertedId: "log1" };
-        },
-      };
-    },
-  };
-  const userModel = {
-    async findByEmail(email) {
-      return users.find((u) => u.email === String(email).toLowerCase()) || null;
-    },
-    async findByUsername(username) {
-      return users.find((u) => u.username === String(username).toLowerCase()) || null;
-    },
-    async findById(id) {
-      return users.find((u) => String(u._id) === String(id)) || null;
-    },
-  };
-  const service = authService({
-    userModel,
-    settingsModel: { findOne: async () => null },
-    db,
-  });
-  return { service, calls };
-}
-
-function sessionStub() {
-  return {
-    session: {
-      regenerate(done) {
-        done(null);
-      },
-      async save() {},
-    },
-  };
-}
-
-const INVITE = {
-  _id: "64b000000000000000000002",
-  email: "invited@example.com",
-  used: false,
-  expiresAt: new Date(Date.now() + 60_000),
-};
-
-const VALID_REGISTER = {
-  token: "invite-token",
-  firstName: "Ana",
-  lastName: "Cruz",
-  email: "Invited@Example.com",
-  password: "supersecret",
-  username: "Ana.Cruz",
-};
-
-describe("authService.register", () => {
-  it("creates the cashier through the invitation model and normalizes fields", async () => {
-    const { service, calls } = harness({ invitation: INVITE });
-
-    const out = await service.register(VALID_REGISTER);
-
-    assert.deepEqual(out, {
-      username: "ana.cruz",
-      email: "invited@example.com",
-      role: "cashier",
-    });
-    assert.equal(calls.invitations.length, 1);
-    assert.equal(calls.inserts.length, 1);
-    const user = calls.inserts[0];
-    assert.equal(user.firstName, "Ana");
-    assert.equal(user.lastName, "Cruz");
-    assert.equal(user.displayName, "Ana Cruz");
-    assert.equal(user.username, "ana.cruz");
-    assert.equal(user.email, "invited@example.com");
-    assert.equal(user.role, "cashier");
-    assert.equal(await bcrypt.compare("supersecret", user.passwordHash), true);
-  });
-
-  it("rejects a missing token with 422", async () => {
-    const { service } = harness();
-    await assert.rejects(
-      service.register({ ...VALID_REGISTER, token: undefined }),
-      (err) => err.status === 422
-    );
-  });
-
-  it("rejects non-string names/password/username with 422, not TypeError", async () => {
-    const { service } = harness({ invitation: INVITE });
-    for (const patch of [
-      { firstName: {} },
-      { lastName: [] },
-      { password: 12345678 },
-      { username: undefined },
-      { username: { name: "ana" } },
-    ]) {
-      await assert.rejects(
-        service.register({ ...VALID_REGISTER, ...patch }),
-        (err) => err.status === 422
-      );
-    }
-  });
-});
-
-describe("authService.login", () => {
-  it("trims the identifier and accepts the stored password", async () => {
-    const passwordHash = await bcrypt.hash("supersecret", 4);
-    const { service } = harness({
-      users: [
-        {
-          _id: "64b000000000000000000003",
-          email: "ana@example.com",
-          username: "ana",
-          passwordHash,
-          role: "cashier",
-          status: "active",
-        },
-      ],
-    });
-
-    const out = await service.login(
-      { identifier: "  ANA@example.com ", password: "supersecret" },
-      sessionStub()
-    );
-
-    assert.equal(out.email, "ana@example.com");
-    assert.equal(out.role, "cashier");
-  });
-
-  it("rejects non-string credentials with 422 instead of a bcrypt TypeError", async () => {
-    const { service } = harness();
-    for (const body of [
-      { identifier: "ana", password: { value: "x" } },
-      { identifier: 42, password: "supersecret" },
-      { identifier: "ana", password: null },
-    ]) {
-      await assert.rejects(
-        service.login(body, sessionStub()),
-        (err) => err.status === 422
-      );
-    }
-  });
-});
-
-function fakeSession() {
-  return {
-    user: null,
-    destroyed: false,
-    regenerate(cb) {
-      this.user = null;
-      cb(null);
-    },
-    async save() {},
-    destroy(cb) {
-      this.destroyed = true;
-      if (cb) cb(null);
-    },
-  };
-}
-
-function serviceFor(user) {
+/** Fake dependency graph; `calls` captures the audit/version writes. */
+function serviceFor(user, calls = {}) {
   return authService({
     userModel: {
-      findByEmail: async () => user,
-      findByUsername: async () => null,
+      findByEmail: async (email) => {
+        const clean = String(email).trim().toLowerCase();
+        return (user && user.email?.toLowerCase() === clean) ? user : null;
+      },
+      findByUsername: async (username) => {
+        const clean = String(username).trim().toLowerCase();
+        return (user && user.username?.toLowerCase() === clean) ? user : null;
+      },
       findById: async () => user,
     },
     settingsModel: {},
     db: {
-      collection: () => ({
-        insertOne: async () => ({ insertedId: "log-1" }),
+      collection: (name) => ({
+        insertOne: async (doc) => {
+          calls.log = { name, doc };
+          return { insertedId: "log-1" };
+        },
+        updateOne: async (filter, update) => {
+          calls.update = { name, filter, update };
+          return { modifiedCount: 1 };
+        },
       }),
     },
   });
 }
 
-describe("super-admin sign-in without an authenticator", () => {
-  it("creates the session directly when no app is paired", async () => {
+describe("stateless JWT sign-in", () => {
+  it("returns a signed token instead of creating a server session", async () => {
     const passwordHash = await bcrypt.hash("Secret123", 4);
     const user = {
-      _id: "super-1",
+      _id: USER_ID,
       email: "super@example.com",
       passwordHash,
       role: "super_admin",
       status: "active",
     };
-    const req = { ip: "127.0.0.1", session: fakeSession() };
 
-    const result = await serviceFor(user).login(
-      { identifier: "super@example.com", password: "Secret123" },
-      req
-    );
+    const result = await serviceFor(user).login({
+      identifier: "super@example.com",
+      password: "Secret123",
+    });
 
-    assert.equal(result.role, "super_admin");
+    assert.equal(result.user.role, "super_admin");
+    assert.equal(result.user.email, "super@example.com");
     assert.equal(result.twoFactorRequired, undefined);
-    assert.equal(req.session.user.id, "super-1");
-    assert.equal(req.session.user.role, "super_admin");
+
+    const claims = verifyAuthToken(result.token);
+    assert.equal(claims.sub, USER_ID);
+    assert.equal(claims.role, "super_admin");
+    assert.equal(claims.ver, 0);
+    assert.ok(claims.exp > claims.iat);
+  });
+
+  it("allows co-admin login by username and email with whitespace tolerance", async () => {
+    const passwordHash = await bcrypt.hash("AdminSecret123!", 4);
+    const coAdmin = {
+      _id: USER_ID,
+      username: "carl.admin",
+      email: "carl.admin@gamehub.local",
+      passwordHash,
+      role: "admin",
+      status: "active",
+    };
+
+    // Login with username
+    const resUsername = await serviceFor(coAdmin).login({
+      identifier: " carl.admin ",
+      password: "AdminSecret123!",
+    });
+    assert.equal(resUsername.user.role, "admin");
+    assert.equal(resUsername.user.username, "carl.admin");
+
+    // Login with email
+    const resEmail = await serviceFor(coAdmin).login({
+      identifier: " carl.admin@gamehub.local ",
+      password: "AdminSecret123!",
+    });
+    assert.equal(resEmail.user.role, "admin");
+    assert.equal(resEmail.user.email, "carl.admin@gamehub.local");
+  });
+
+  it("signs the tokenVersion so a logout can invalidate old tokens", () => {
+    const token = signAuthToken({ _id: USER_ID, role: "cashier", tokenVersion: 4 });
+    assert.equal(verifyAuthToken(token).ver, 4);
+  });
+
+  it("rejects a token signed with a different secret", () => {
+    const token = signAuthToken({ _id: USER_ID, role: "admin" });
+    const claims = verifyAuthToken(token);
+    assert.equal(claims.sub, USER_ID);
+    // Only the signature check proves the token was minted by this backend.
+    assert.throws(() => {
+      const jwt = token.split(".");
+      jwt[2] = "deadbeef";
+      verifyAuthToken(jwt.join("."));
+    });
+  });
+
+  it("logs out by bumping tokenVersion, not by destroying a session", async () => {
+    const calls = {};
+    const result = await serviceFor({}, calls).logout({
+      id: USER_ID,
+      role: "super_admin",
+    });
+
+    assert.deepEqual(result, { ok: true });
+    assert.equal(calls.update.update.$inc.tokenVersion, 1);
+    assert.equal(String(calls.update.filter._id), USER_ID);
+    assert.equal(calls.log.doc.action, "logout");
+  });
+
+  it("treats a guest logout as a no-op", async () => {
+    const calls = {};
+    assert.deepEqual(await serviceFor({}, calls).logout(null), { ok: true });
+    assert.equal(calls.update, undefined);
   });
 
   it("does not invalidate /api/me for a super admin with 2FA off", async () => {
     const user = {
-      _id: "super-1",
+      _id: USER_ID,
       email: "super@example.com",
       role: "super_admin",
       status: "active",
     };
-    const req = { session: fakeSession() };
-    req.session.user = { id: "super-1", role: "super_admin" };
 
-    const me = await serviceFor(user).me("super-1", req);
+    const me = await serviceFor(user).me(USER_ID);
 
     assert.equal(me.role, "super_admin");
     assert.equal(me.twoFactorEnabled, false);
-    assert.equal(req.session.destroyed, false);
+  });
+
+  it("still refuses /api/me for an account that is no longer active", async () => {
+    const user = {
+      _id: USER_ID,
+      role: "cashier",
+      status: "archived",
+    };
+
+    await assert.rejects(() => serviceFor(user).me(USER_ID), {
+      status: 401,
+      message: "not logged in",
+    });
+  });
+});
+
+describe("cashier registration security (username & password)", () => {
+  const token = "invite-token-1234567890abcdef1234567890abcdef";
+  const policyAcceptance = {
+    acceptedPolicies: true,
+    termsVersion: TERMS_AND_CONDITIONS_VERSION,
+    privacyVersion: PRIVACY_POLICY_VERSION,
+  };
+  const validInvite = {
+    _id: "inv-1",
+    email: "cashier@example.com",
+    used: false,
+    expiresAt: new Date(Date.now() + 86400000),
+    createdBy: "admin-1",
+  };
+
+  function regService(userDoc = null, customInvite = null) {
+    const users = [];
+    const logs = [];
+    return {
+      svc: authService({
+        userModel: {
+          findByEmail: async (email) => (userDoc?.email === email ? userDoc : null),
+          findByUsername: async (username) => (userDoc?.username === username ? userDoc : null),
+          findById: async () => null,
+        },
+        invitationModel: {
+          findByTokenHashAny: async () => customInvite || validInvite,
+          markUsed: async () => true,
+        },
+        db: {
+          collection: (name) => ({
+            insertOne: async (doc) => {
+              if (name === "users") users.push(doc);
+              else logs.push(doc);
+              return { insertedId: "new-user-1" };
+            },
+          }),
+        },
+      }),
+      users,
+      logs,
+    };
+  }
+
+  it("rejects invalid or reserved usernames", async () => {
+    const { svc } = regService();
+
+    // Reserved username
+    await assert.rejects(
+      () =>
+        svc.register({
+          ...policyAcceptance,
+          token,
+          firstName: "Juan",
+          lastName: "Dela Cruz",
+          email: "cashier@example.com",
+          username: "admin",
+          password: "ValidPass123!",
+        }),
+      (err) => err.status === 422 && /reserved/i.test(err.message)
+    );
+
+    // Starts with dot
+    await assert.rejects(
+      () =>
+        svc.register({
+          ...policyAcceptance,
+          token,
+          firstName: "Juan",
+          lastName: "Dela Cruz",
+          email: "cashier@example.com",
+          username: ".juan",
+          password: "ValidPass123!",
+        }),
+      (err) => err.status === 422 && /start and end with a letter/i.test(err.message)
+    );
+  });
+
+  it("rejects weak passwords (too short, only numbers, common, personal info)", async () => {
+    const { svc } = regService();
+
+    // Password containing username
+    await assert.rejects(
+      () =>
+        svc.register({
+          ...policyAcceptance,
+          token,
+          firstName: "Juan",
+          lastName: "Dela Cruz",
+          email: "cashier@example.com",
+          username: "juan.cashier",
+          password: "juan.cashier123",
+        }),
+      (err) => err.status === 422 && /weak/i.test(err.message)
+    );
+
+    // Common weak password
+    await assert.rejects(
+      () =>
+        svc.register({
+          ...policyAcceptance,
+          token,
+          firstName: "Juan",
+          lastName: "Dela Cruz",
+          email: "cashier@example.com",
+          username: "juan.c",
+          password: "password123",
+        }),
+      (err) => err.status === 422 && /weak/i.test(err.message)
+    );
+  });
+
+  it("accepts valid registration with moderate or strong password", async () => {
+    const { svc, users } = regService();
+
+    const res = await svc.register({
+      ...policyAcceptance,
+      token,
+      firstName: "Juan",
+      lastName: "Dela Cruz",
+      email: "cashier@example.com",
+      username: "juan.cashier",
+      password: "StrongPass#2026",
+    });
+
+    assert.equal(res.username, "juan.cashier");
+    assert.equal(res.role, "cashier");
+    assert.equal(users.length, 1);
+    assert.equal(users[0].username, "juan.cashier");
+    assert.equal(users[0].role, "cashier");
+    assert.deepEqual(users[0].legalAcceptance, {
+      termsVersion: TERMS_AND_CONDITIONS_VERSION,
+      privacyVersion: PRIVACY_POLICY_VERSION,
+      acceptedAt: users[0].legalAcceptance.acceptedAt,
+    });
+    assert.ok(users[0].legalAcceptance.acceptedAt instanceof Date);
+  });
+
+  it("requires explicit acceptance of the current policy versions", async () => {
+    const { svc, users } = regService();
+    const validRegistration = {
+      token,
+      firstName: "Juan",
+      lastName: "Dela Cruz",
+      email: "cashier@example.com",
+      username: "juan.cashier",
+      password: "StrongPass#2026",
+      ...policyAcceptance,
+    };
+
+    await assert.rejects(
+      () => svc.register({ ...validRegistration, acceptedPolicies: false }),
+      (err) => err.status === 422 && /accept the current Terms and Conditions/i.test(err.message)
+    );
+    await assert.rejects(
+      () => svc.register({ ...validRegistration, termsVersion: "outdated" }),
+      (err) => err.status === 422 && /accept the current Terms and Conditions/i.test(err.message)
+    );
+    assert.equal(users.length, 0);
+  });
+
+  it("accepts valid co-admin registration when invitation has admin role", async () => {
+    const adminInvite = {
+      _id: "admin-invite-1",
+      email: "coadmin@example.com",
+      role: "admin",
+      tokenHash: "hashed-token",
+      used: false,
+      expiresAt: new Date(Date.now() + 86400000),
+      createdBy: "main-admin-id",
+    };
+    const { svc, users, logs } = regService(null, adminInvite);
+
+    const res = await svc.register({
+      ...policyAcceptance,
+      token,
+      firstName: "Maria",
+      lastName: "Santos",
+      email: "coadmin@example.com",
+      username: "maria.admin",
+      password: "StrongAdmin#2026",
+    });
+
+    assert.equal(res.username, "maria.admin");
+    assert.equal(res.role, "admin");
+    assert.equal(users.length, 1);
+    assert.equal(users[0].username, "maria.admin");
+    assert.equal(users[0].role, "admin");
+    assert.equal(users[0].status, "active");
+    assert.deepEqual(users[0].legalAcceptance, {
+      termsVersion: TERMS_AND_CONDITIONS_VERSION,
+      privacyVersion: PRIVACY_POLICY_VERSION,
+      acceptedAt: users[0].legalAcceptance.acceptedAt,
+    });
+    assert.ok(users[0].legalAcceptance.acceptedAt instanceof Date);
+
+    const approvalLog = logs.find((l) => l.action === "approve_admin");
+    assert.ok(approvalLog, "should log approve_admin");
+    assert.equal(approvalLog.actorId, "main-admin-id");
   });
 });

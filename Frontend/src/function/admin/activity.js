@@ -27,6 +27,7 @@ const ACTION_LABELS = {
   reservation_create: "Reservation created",
   reservation_accept: "Reservation accepted",
   reservation_reject: "Reservation rejected",
+  reservation_check_in: "Reservation checked in",
   fnb_product_add: "Menu item added",
   fnb_product_update: "Menu item updated",
   fnb_product_archive: "Menu item archived",
@@ -36,8 +37,12 @@ const ACTION_LABELS = {
   fnb_order_remove: "F&B removed",
   integration_settings_update: "API settings updated",
   integration_toggle: "API integration toggled",
+  integration_reset_default: "API defaults restored",
   two_factor_enabled: "2FA enabled",
+  two_factor_device_added: "Authenticator device added",
+  two_factor_device_removed: "Authenticator device removed",
   two_factor_disabled: "2FA disabled",
+  two_factor_reset: "2FA reset by operator",
 };
 
 const ACTION_TONES = {
@@ -61,6 +66,7 @@ const ACTION_TONES = {
   reservation_create: "reserved",
   reservation_accept: "available",
   reservation_reject: "declined",
+  reservation_check_in: "occupied",
   fnb_product_add: "available",
   fnb_product_update: "pending",
   fnb_product_archive: "archived",
@@ -70,8 +76,12 @@ const ACTION_TONES = {
   fnb_order_remove: "declined",
   integration_settings_update: "pending",
   integration_toggle: "pending",
+  integration_reset_default: "pending",
   two_factor_enabled: "active",
+  two_factor_device_added: "active",
+  two_factor_device_removed: "pending",
   two_factor_disabled: "pending",
+  two_factor_reset: "pending",
 };
 
 let allRows = [];
@@ -148,7 +158,7 @@ function detailsOf(log) {
     return m.newValue ? `Display name → ${m.newValue}` : "Display name updated";
   }
 
-  if (action === "approve_cashier" || action === "archive_cashier" || action === "unarchive_cashier") {
+  if (action === "approve_cashier" || action === "approve_admin" || action === "archive_cashier" || action === "unarchive_cashier") {
     return log.targetName ? `Account: ${log.targetName}` : `Account ${shortId(log.target)}`;
   }
 
@@ -187,7 +197,7 @@ function detailsOf(log) {
     return `${m.productName || "F&B item"} × ${m.qty ?? "?"}`;
   }
 
-  if (action === "reservation_create" || action === "reservation_accept" || action === "reservation_reject") {
+  if (action === "reservation_create" || action === "reservation_accept" || action === "reservation_reject" || action === "reservation_check_in") {
     return log.target ? `Ref ${log.target}` : "—";
   }
 
@@ -207,8 +217,39 @@ function detailsOf(log) {
     return [log.target, state].filter(Boolean).join(" · ") || "—";
   }
 
+  if (action === "integration_reset_default") {
+    return "All integrations · .env defaults";
+  }
+
   if (action === "two_factor_enabled" || action === "two_factor_disabled") {
-    return m.reenrolled === true ? "Authenticator re-enrolled" : "Authenticator app";
+    if (m.reenrolled === true) return "Authenticator re-enrolled";
+    const count = Number(m.deviceCount);
+    return Number.isFinite(count) && count > 0
+      ? `Authenticator app · ${count} device${count === 1 ? "" : "s"}`
+      : "Authenticator app";
+  }
+
+  if (action === "two_factor_device_added") {
+    const count = Number(m.deviceCount);
+    return [
+      m.label ? `“${m.label}”` : "Authenticator device",
+      Number.isFinite(count) && count > 0 ? `${count} total` : "",
+    ].filter(Boolean).join(" · ");
+  }
+
+  if (action === "two_factor_device_removed") {
+    const count = Number(m.deviceCount);
+    return [
+      m.label ? `“${m.label}”` : "Authenticator device",
+      Number.isFinite(count) ? `${count} remaining` : "",
+    ].filter(Boolean).join(" · ");
+  }
+
+  if (action === "two_factor_reset") {
+    const count = Number(m.devicesRemoved);
+    return Number.isFinite(count) && count > 0
+      ? `All paired devices cleared · ${count} removed`
+      : "Pending setup cleared";
   }
 
   const extra = Object.entries(m)
@@ -374,9 +415,9 @@ async function guard() {
       location.href = staffHome(me.role);
       return null;
     }
-    const name = me.email || me.username || "admin";
+    const name = me.displayName || me.email || me.username || "admin";
     document.getElementById("who").textContent = name;
-    document.getElementById("avatar").textContent = name.charAt(0).toUpperCase();
+    dashRenderAvatar("avatar", { name, avatarUrl: me.avatarUrl, fallbackLetter: "A" });
     return me;
   } catch {
     location.href = "../auth/login.html";

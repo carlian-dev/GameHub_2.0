@@ -67,11 +67,6 @@ function sessionShape(doc, { finalized = false, paidRef = null } = {}) {
     fnbTotal: fnbTotalOf(doc),
     finalized: !!finalized,
     paidRef: paidRef ?? null,
-    // The cashier UI resumes or cancels a hosted checkout after reload.
-    paymongoStatus: doc.paymongoStatus ?? null,
-    paymongoCheckoutId: doc.paymongoCheckoutId ?? null,
-    paymongoCheckoutUrl: doc.paymongoCheckoutUrl ?? "",
-    paymongoAmount: doc.paymongoAmount != null ? doc.paymongoAmount : null,
   };
 }
 
@@ -228,6 +223,7 @@ export function orderService({
                 "fnbOrders.$.updatedAt": now,
                 updatedAt: now,
               },
+              $inc: { version: 1 },
             }
           );
           if (res.modifiedCount === 1) {
@@ -274,6 +270,7 @@ export function orderService({
             {
               $push: { fnbOrders: newLine },
               $set: { updatedAt: now },
+              $inc: { version: 1 },
             }
           );
           if (res.modifiedCount === 1) {
@@ -341,6 +338,7 @@ export function orderService({
               "fnbOrders.$.updatedAt": now,
               updatedAt: now,
             },
+            $inc: { version: 1 },
           }
         );
         if (res.modifiedCount === 1) {
@@ -389,6 +387,7 @@ export function orderService({
           {
             $pull: { fnbOrders: { _id: line._id } },
             $set: { updatedAt: now },
+            $inc: { version: 1 },
           }
         );
         if (res.modifiedCount === 1) {

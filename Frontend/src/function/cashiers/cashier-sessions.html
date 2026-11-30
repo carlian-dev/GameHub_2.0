@@ -80,7 +80,6 @@
             </div>
             <span class="dash-stamp" id="sessStamp"></span>
           </div>
-          <p>Live timers; overtime shows in red.</p>
           <div class="dash-msg" id="sessMsg" role="status">Loading…</div>
           <div class="dash-tablewrap">
             <table id="sessTbl">
@@ -88,7 +87,7 @@
               <tbody></tbody>
             </table>
           </div>
-          <p class="dash-empty" id="sessEmpty" hidden>No active sessions right now. <a href="./cashier-dashboard.html">Start one on the Dashboard.</a></p>
+          <p class="dash-empty" id="sessEmpty" hidden>No active sessions. <a href="./cashier-dashboard.html">Start one</a> from the dashboard.</p>
         </section>
 
         <section class="dash-panel" id="to-bill" aria-labelledby="bill-h">
@@ -118,6 +117,7 @@
     </div>
   </div>
   <script src="../../../js/config.js"></script>
+  <script src="../../../js/loading.js"></script>
   <script src="../../../js/api.js"></script>
   <script src="../../../js/dash.js"></script>
   <script src="./cashier-common.js"></script>

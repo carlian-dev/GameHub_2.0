@@ -14,6 +14,7 @@
     "setup:settings": "cd server && npm run setup:settings",
     "setup:indexes": "cd server && npm run setup:indexes",
     "verify:indexes": "cd server && npm run verify:indexes",
+    "verify:ssl": "node scripts/verify-ssl.js",
     "test:unit": "cd server && npm run test:unit",
     "test:contract": "cd server && npm run test:contract"
   },

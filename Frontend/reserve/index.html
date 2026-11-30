@@ -1,9 +1,9 @@
 <!DOCTYPE html>
 <!--
   reserve/index.html - customer tables + reservations page (CU-002, CU-004..CU-014).
-  The landing page shows live availability too, but a table card there hands off
-  to this page with the table preselected (?table=<id>#reserve); the full list
-  and the guest reservation form live here.
+  The landing page stays a clean overview and links here; this page carries the
+  live table list and the guest reservation form. A table card selects the
+  table in the form, and ?table=<id>#reserve keeps deep links preselected.
   Sections: live available tables (30s refresh) then the guest reservation form.
   Scripts: js/config.js + js/api.js + js/tables-public.js (availability),
   js/reservations.js (guest booking form), js/theme.js (light/dark toggle,
@@ -30,11 +30,24 @@
       );
     } catch (e) { /* private mode */ }
   </script>
+  <script>
+    // Clean URL: show /reserve/ instead of /reserve/index.html when the file is
+    // opened directly (bookmark, old link or typed address).
+    if (/\/index\.html$/.test(location.pathname)) {
+      try {
+        history.replaceState(
+          null,
+          "",
+          location.pathname.replace(/\/index\.html$/, "/") + location.search + location.hash
+        );
+      } catch (e) { /* file:// or blocked history API */ }
+    }
+  </script>
 </head>
 <body class="landing reserve-page" id="top">
   <div class="hero-wrap reserve-hero">
     <header class="nav">
-      <a class="brand" href="../index.html" aria-label="GameHub home">
+      <a class="brand" href="../" aria-label="GameHub home">
         <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
           <circle cx="16" cy="16" r="13" fill="none" stroke="#F7F2E6" stroke-width="2" />
           <circle cx="16" cy="16" r="4" fill="#D8B65C" />
@@ -46,9 +59,10 @@
         </span>
       </a>
       <nav class="nav-links" id="navLinks" aria-label="Primary">
-        <a href="../index.html">Home</a>
+        <a href="../">Home</a>
         <a href="#tables">Tables</a>
-        <a class="nav-cta" href="#reserve">Reserve now</a>
+        <a href="../#location">Location</a>
+        <a class="nav-cta" href="#reserve">Reserve Now</a>
       </nav>
       <button class="nav-toggle" id="navToggle" aria-label="Open menu" aria-expanded="false" aria-controls="navLinks">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
@@ -197,7 +211,7 @@
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <a class="footer-brand" href="../index.html" aria-label="GameHub home">
+      <a class="footer-brand" href="../" aria-label="GameHub home">
         <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
           <circle cx="16" cy="16" r="13" fill="none" stroke="#F7F2E6" stroke-width="2" />
           <circle cx="16" cy="16" r="4" fill="#D8B65C" />
@@ -209,7 +223,7 @@
         </span>
       </a>
       <p class="footer-meta">Rooftop, Paz Building, San Isidro St, Malaybalay City, Bukidnon<br />Open daily · 8:00 AM – 10:00 PM</p>
-      <a class="footer-back" href="../index.html">
+      <a class="footer-back" href="../">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5" /><path d="m12 19-7-7 7-7" /></svg>
         Back to home
       </a>

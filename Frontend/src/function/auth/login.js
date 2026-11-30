@@ -197,7 +197,10 @@ function loadGoogleScript() {
   if (googleScriptPromise) return googleScriptPromise;
   googleScriptPromise = new Promise((resolve, reject) => {
     const s = document.createElement("script");
-    s.src = "https://accounts.google.com/gsi/client";
+    // The button language follows Google's script language unless the `hl`
+    // query parameter is present; `locale` alone does not force English for
+    // users whose Google account is set to another language.
+    s.src = "https://accounts.google.com/gsi/client?hl=en";
     s.async = true;
     s.defer = true;
     s.onload = () => resolve();
@@ -239,7 +242,10 @@ async function initGoogleLogin() {
         card.clientWidth -
         parseFloat(cs.paddingLeft || 0) -
         parseFloat(cs.paddingRight || 0);
-      buttonWidth = Math.max(240, Math.min(340, Math.floor(inner)));
+      // Match the username/password fields exactly: the card's content width
+      // is the field width. Google accepts 200-400px, so clamp only at those
+      // hard limits instead of the old 340px cap.
+      buttonWidth = Math.max(200, Math.min(400, Math.round(inner)));
     }
     google.accounts.id.renderButton(gbtn, {
       theme: "filled_black",

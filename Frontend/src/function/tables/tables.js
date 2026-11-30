@@ -1,7 +1,7 @@
 // src/function/tables/tables.js - tables page logic. Pair: tables.html <->
 // server/src/routes/tables.routes.js (+ admin sessions list so each row
 // shows its Current session and a live Time left countdown).
-// Tabs filter by status (AD-013, incl. maintenance); rows: Rename (AD-010),
+// Tabs filter by status (AD-013); rows: Rename (AD-010),
 // Status (AD-012), Archive (AD-011) / Unarchive (AD-008); Add form (AD-009,
 // Enter submits). Rates live on rates.html/rates.js. Guard: admin-only.
 //
@@ -144,7 +144,7 @@ function row(t) {
       const s = await dashSelect({
         message: `Set status for ${t.name}.`,
         label: "Status",
-        options: ["available", "occupied", "reserved", "maintenance"],
+        options: ["available", "occupied", "reserved"],
         value: t.status,
         title: "Table status",
       });

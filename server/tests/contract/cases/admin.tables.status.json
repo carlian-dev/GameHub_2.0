@@ -3,7 +3,7 @@
   "route": "PUT /api/admin/tables/{id}/status (admin)",
   "method": "PUT",
   "path": "/api/admin/tables/<dyn>/status",
-  "body": { "status": "maintenance" },
+  "body": { "status": "reserved" },
   "expect": {
     "status": 200,
     "body": {
@@ -11,7 +11,7 @@
       "table": {
         "id": "<dyn>",
         "name": "<dyn>",
-        "status": "maintenance",
+        "status": "reserved",
         "archived": false,
         "createdAt": "<dyn>"
       }

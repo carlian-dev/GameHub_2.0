@@ -501,6 +501,7 @@ export function authController({ authService, featureAccess }) {
     register: asyncHandler(async (req, res) => {
       const {
         token, firstName, lastName, email, password, username, idToken, recaptchaToken,
+        acceptedPolicies, termsVersion, privacyVersion,
       } = req.body || {};
 
       if (idToken) {
@@ -509,6 +510,7 @@ export function authController({ authService, featureAccess }) {
 
       const result = await authService.register({
         token, firstName, lastName, email, password, username, recaptchaToken,
+        acceptedPolicies, termsVersion, privacyVersion,
         remoteIp: req.ip,
       });
       res.status(200).json(loginView(result.user || result));

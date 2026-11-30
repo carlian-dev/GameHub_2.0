@@ -361,6 +361,8 @@ async function submitRegister() {
   const userEl = document.getElementById("username");
   const pwEl = document.getElementById("password");
   const cfEl = document.getElementById("confirm");
+  const policyCheckbox = document.getElementById("acceptPolicies");
+  const policyError = document.getElementById("policyError");
   const first = firstEl.value.trim();
   const last = lastEl.value.trim();
   const username = userEl.value.trim().toLowerCase();
@@ -409,6 +411,13 @@ async function submitRegister() {
     return;
   }
 
+  if (!policyCheckbox.checked) {
+    policyError.hidden = false;
+    policyCheckbox.focus();
+    return;
+  }
+  policyError.hidden = true;
+
   // reCAPTCHA is injected only when the admin enabled it; when off this
   // resolves immediately and no token is sent.
   const human = await GameHubRecaptcha.config();
@@ -431,6 +440,9 @@ async function submitRegister() {
       email: inviteEmail,
       password: pw,
       recaptchaToken,
+      acceptedPolicies: true,
+      termsVersion: policyCheckbox.dataset.termsVersion,
+      privacyVersion: policyCheckbox.dataset.privacyVersion,
     });
     msg.textContent = inviteRole === "admin"
       ? "Administrator account created! You can now log in to the admin dashboard."
@@ -450,6 +462,10 @@ async function submitRegister() {
 document.getElementById("registerForm").addEventListener("submit", (e) => {
   e.preventDefault();
   submitRegister();
+});
+
+document.getElementById("acceptPolicies").addEventListener("change", () => {
+  document.getElementById("policyError").hidden = true;
 });
 
 boot();

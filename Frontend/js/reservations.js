@@ -42,9 +42,10 @@
   let targetTimer = 0;
   // Soft hold on the chosen table while this guest fills the form. Other
   // screens see "Ongoing reservation" until it is released or expires.
-  const HOLD_HEARTBEAT_MS = 30000;
+  const HOLD_HEARTBEAT_MS = 15000;
   let hold = null; // { tableId, token }
   let holdTimer = 0;
+  let holdRequest = null;
   // The hold starts on the first typed/edited field, not when a table is just
   // picked, so a guest who only browses never locks a table.
   let filling = false;
@@ -67,8 +68,14 @@
 
   function rememberHold() {
     try {
-      if (hold) sessionStorage.setItem(HOLD_KEY, JSON.stringify(hold));
-      else sessionStorage.removeItem(HOLD_KEY);
+      if (hold) {
+        sessionStorage.setItem(
+          HOLD_KEY,
+          JSON.stringify({ tableId: hold.tableId, token: hold.token })
+        );
+      } else {
+        sessionStorage.removeItem(HOLD_KEY);
+      }
     } catch (_) {
       /* private mode: the lease still expires on its own */
     }
@@ -106,39 +113,70 @@
       return true;
     }
     if (hold && hold.tableId === tableId) return true;
-    await releaseHold();
-    const seq = holdSeq;
-    try {
-      const { hold: lease } = await holdReservationTable(tableId);
-      if (seq !== holdSeq) {
-        // The guest picked another table (or sent the booking) meanwhile.
+    if (holdRequest && holdRequest.tableId === tableId) {
+      return holdRequest.promise;
+    }
+
+    const seq = ++holdSeq;
+    const previous = hold;
+    window.clearInterval(holdTimer);
+    holdTimer = 0;
+    hold = null;
+    rememberHold();
+
+    let request;
+    request = Promise.resolve().then(async () => {
+      if (previous) {
         try {
-          await releaseReservationTable(tableId, lease.token);
+          await releaseReservationTable(previous.tableId, previous.token);
         } catch (_) {
           /* the lease expires on its own */
         }
+      }
+      if (seq !== holdSeq || tableSel.value !== tableId || !filling) return false;
+
+      try {
+        const { hold: lease } = await holdReservationTable(tableId);
+        if (seq !== holdSeq || tableSel.value !== tableId || !filling) {
+          // The guest picked another table (or sent the booking) meanwhile.
+          try {
+            await releaseReservationTable(tableId, lease.token);
+          } catch (_) {
+            /* the lease expires on its own */
+          }
+          return false;
+        }
+        hold = {
+          tableId,
+          token: lease.token,
+          lastHeartbeatAt: Date.now(),
+          heartbeatPending: false,
+        };
+        rememberHold();
+        window.clearInterval(holdTimer);
+        holdTimer = window.setInterval(beatHold, HOLD_HEARTBEAT_MS);
+        return true;
+      } catch (e) {
+        // A stale attempt (the guest already picked another table) stays quiet.
+        if (seq !== holdSeq || tableSel.value !== tableId) return false;
+        tableSel.value = "";
+        setNotice("");
+        setError(e.message);
+        syncSummary();
         return false;
       }
-      hold = { tableId, token: lease.token };
-      rememberHold();
-      window.clearInterval(holdTimer);
-      holdTimer = window.setInterval(beatHold, HOLD_HEARTBEAT_MS);
-      return true;
-    } catch (e) {
-      // A stale attempt (the guest already picked another table) stays quiet.
-      if (seq !== holdSeq) return false;
-      tableSel.value = "";
-      setNotice("");
-      setError(e.message);
-      syncSummary();
-      return false;
-    }
+    }).finally(() => {
+      if (holdRequest && holdRequest.promise === request) holdRequest = null;
+    });
+    holdRequest = { tableId, promise: request };
+    return request;
   }
 
   // Keep the hold aligned with the selected table: move it once the guest is
   // filling the form, drop it when they are only looking around.
   function holdForSelection() {
-    return filling ? syncHold() : releaseHold();
+    if (!filling) return releaseHold();
+    return syncHold();
   }
 
   function beginFilling(input) {
@@ -149,10 +187,17 @@
 
   async function beatHold() {
     const current = hold;
-    if (!current || document.visibilityState !== "visible") return;
+    if (
+      !current ||
+      current.heartbeatPending ||
+      Date.now() - current.lastHeartbeatAt < 1000
+    ) return;
+    current.heartbeatPending = true;
     try {
       await holdReservationTable(current.tableId, current.token);
+      current.lastHeartbeatAt = Date.now();
     } catch (e) {
+      if (hold !== current) return;
       // The lease ran out and another guest took the table.
       clearHold();
       tableSel.value = "";
@@ -160,6 +205,8 @@
       setError(e.message);
       syncSummary();
       tablesReady = loadTables();
+    } finally {
+      current.heartbeatPending = false;
     }
   }
 
@@ -471,6 +518,8 @@
     submitBtn.textContent = "Sending request…";
 
     try {
+      filling = true;
+      if (!(await syncHold())) return;
       const { reservation } = await createReservation({
         tableId: tableSel.value,
         customerName: nameIn.value.trim(),
@@ -556,8 +605,8 @@
   // browser still sends reliably during unload (text/plain, no preflight).
   window.addEventListener("pagehide", () => {
     const current = hold;
-    if (!current) return;
     clearHold();
+    if (!current) return;
     const body = JSON.stringify({
       tableId: current.tableId,
       token: current.token,

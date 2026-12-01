@@ -11,7 +11,8 @@
 import crypto from "node:crypto";
 import { HttpError } from "./HttpError.js";
 
-export const HOLD_TTL_MS = 120 * 1000;
+export const HOLD_TTL_MS = 60 * 1000;
+export const HOLD_MAX_DURATION_MS = 5 * 60 * 1000;
 
 // Fallback when no MongoDB handle is available (unit tests). Module-scoped so
 // every service in one process shares the same holds.
@@ -25,7 +26,19 @@ function shapeHold(tableId, owner, expiresAt) {
   };
 }
 
-export function createReservationHoldStore({ db, ttlMs = HOLD_TTL_MS } = {}) {
+function leaseExpiry(now, createdAt, ttlMs, maxDurationMs) {
+  const maxExpiresAt = createdAt + maxDurationMs;
+  if (now >= maxExpiresAt) {
+    throw new HttpError(409, "this table reservation hold has expired");
+  }
+  return new Date(Math.min(now + ttlMs, maxExpiresAt));
+}
+
+export function createReservationHoldStore({
+  db,
+  ttlMs = HOLD_TTL_MS,
+  maxDurationMs = HOLD_MAX_DURATION_MS,
+} = {}) {
   const coll =
     db && typeof db.collection === "function"
       ? db.collection("reservationHolds")
@@ -42,47 +55,103 @@ export function createReservationHoldStore({ db, ttlMs = HOLD_TTL_MS } = {}) {
   async function acquire(tableId, token) {
     const id = String(tableId || "").trim();
     if (!id) throw new HttpError(422, "table id is required");
-    const owner = String(token || "").trim() || crypto.randomUUID();
+    const suppliedOwner = String(token || "").trim();
+    const owner = suppliedOwner || crypto.randomUUID();
     const now = Date.now();
-    const expiresAt = new Date(now + ttlMs);
+    const nowDate = new Date(now);
 
     if (!mongo) {
       const held = memoryHolds.get(id);
-      if (held && held.owner !== owner && held.expiresAt > now) {
+      if (held && held.expiresAt > now) {
+        if (!suppliedOwner || held.owner !== owner) {
+          throw new HttpError(409, "this table is being reserved right now");
+        }
+        const expiresAt = leaseExpiry(now, held.createdAt, ttlMs, maxDurationMs);
+        memoryHolds.set(id, { ...held, expiresAt: expiresAt.getTime() });
+        return shapeHold(id, owner, expiresAt);
+      }
+      if (held && suppliedOwner && held.owner === owner) {
         throw new HttpError(409, "this table is being reserved right now");
       }
-      memoryHolds.set(id, { owner, expiresAt: expiresAt.getTime() });
+      const expiresAt = leaseExpiry(now, now, ttlMs, maxDurationMs);
+      memoryHolds.set(id, {
+        owner,
+        createdAt: now,
+        expiresAt: expiresAt.getTime(),
+      });
       return shapeHold(id, owner, expiresAt);
     }
 
-    const nowDate = new Date(now);
-    // Extend our own lease, or take over one that already expired.
-    const updated = await coll.findOneAndUpdate(
-      { _id: id, $or: [{ owner }, { expiresAt: { $lte: nowDate } }] },
-      { $set: { owner, expiresAt, updatedAt: nowDate } },
+    if (suppliedOwner) {
+      const held = await coll.findOne({ _id: id });
+      if (held && held.expiresAt > nowDate) {
+        if (held.owner !== owner) {
+          throw new HttpError(409, "this table is being reserved right now");
+        }
+        const createdAt = held.createdAt
+          ? new Date(held.createdAt)
+          : new Date(held.updatedAt || nowDate);
+        const expiresAt = leaseExpiry(
+          now,
+          createdAt.getTime(),
+          ttlMs,
+          maxDurationMs
+        );
+        const updated = await coll.findOneAndUpdate(
+          { _id: id, owner, expiresAt: { $gt: nowDate } },
+          { $set: { owner, createdAt, expiresAt, updatedAt: nowDate } },
+          { returnDocument: "after" }
+        );
+        if (updated) return shapeHold(id, owner, expiresAt);
+        throw new HttpError(409, "this table is being reserved right now");
+      }
+      if (held && held.owner === owner) {
+        throw new HttpError(409, "this table is being reserved right now");
+      }
+    }
+
+    const expiresAt = leaseExpiry(now, now, ttlMs, maxDurationMs);
+    const holdFields = {
+      owner,
+      createdAt: nowDate,
+      expiresAt,
+      updatedAt: nowDate,
+    };
+    const takenOver = await coll.findOneAndUpdate(
+      { _id: id, expiresAt: { $lte: nowDate } },
+      { $set: holdFields },
       { returnDocument: "after" }
     );
-    if (updated) return shapeHold(id, owner, expiresAt);
+    if (takenOver) return shapeHold(id, owner, expiresAt);
 
     try {
-      await coll.insertOne({
-        _id: id,
-        owner,
-        expiresAt,
-        createdAt: nowDate,
-        updatedAt: nowDate,
-      });
+      await coll.insertOne({ _id: id, ...holdFields });
       return shapeHold(id, owner, expiresAt);
     } catch (e) {
       if (!e || e.code !== 11000) throw e;
       // Lost the insert race. Retry the takeover once: the winner's lease may
       // already be expired by the time this request runs.
+      const retryNow = Date.now();
+      const retryNowDate = new Date(retryNow);
+      const retryExpiresAt = leaseExpiry(
+        retryNow,
+        retryNow,
+        ttlMs,
+        maxDurationMs
+      );
       const stolen = await coll.findOneAndUpdate(
-        { _id: id, expiresAt: { $lte: nowDate } },
-        { $set: { owner, expiresAt, updatedAt: nowDate } },
+        { _id: id, expiresAt: { $lte: retryNowDate } },
+        {
+          $set: {
+            owner,
+            createdAt: retryNowDate,
+            expiresAt: retryExpiresAt,
+            updatedAt: retryNowDate,
+          },
+        },
         { returnDocument: "after" }
       );
-      if (stolen) return shapeHold(id, owner, expiresAt);
+      if (stolen) return shapeHold(id, owner, retryExpiresAt);
       throw new HttpError(409, "this table is being reserved right now");
     }
   }

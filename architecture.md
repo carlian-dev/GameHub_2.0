@@ -6,36 +6,35 @@ Onboarding document for the team. For setup and daily commands, see
 ## 1. System overview
 
 ```
-                         +------------------+
-                         |  Google Identity |
-                         |  Services (GIS)  |  ID token (login only)
-                         +--------+---------+
-                                     |
-                                     v
-   +----------+  HTTPS/JSON  +------------+  MongoDB driver  +--------------+
-   | Browser  | <---------> | Node API   | <--------------> | Atlas        |
-   | (static  |  session   | public/    |   gamehub_2_0    | cluster0     |
-   |  HTML +  |  cookie    |  index.php |                  |              |
-   |  JS, no  |            +------------+                  +--------------+
-   |  build)  |
-   +----------+  SMTP (invitations + reservation updates)
-        |        +----------+     +------------------+
-        +------> | Gmail    | <-> | nodemailer       |
-                 | SMTP     |     | tokeninfo verify |
-                 +----------+     +------------------+
+  +--------------------+  HTTP/JSON + JWT cookie  +----------------------+
+  | Browser            | <----------------------> | Node.js / Express API|
+  | Static HTML/CSS/JS |                           | server/src           |
+  | Frontend :5500     |                           +-----+-----------+----+
+  +---------+----------+                                 |           |
+            | GIS ID token                       MongoDB |           | SMTP / API
+            v                                            v           v
+  +------------------+                           +--------------+  +-----------------------+
+  | Google Identity  |                           | MongoDB Atlas|  | Gmail / Google Calendar|
+  | Services         |                           | gamehub_2_0  |  | Mail + optional sync   |
+  +------------------+                           +--------------+  +-----------------------+
 ```
 
 * The Frontend is static files (no framework, no build step) served by any
   static server. It never contacts MongoDB or Google directly for data —
-  every protected call goes to the Node API with the JWT auth cookie.
-* The Backend is a single-entry Node/Express application (`server/src/server.js`):
-  every request is routed from `server/src/routes/index.js` to route groups,
-  then to controllers, services, and models.
+  protected calls go to the Node API with the JWT auth cookie. Google Identity
+  Services runs in the browser for Google sign-in and sends an ID token to the
+  API for verification.
+* The active Backend is Node.js/Express (`server/src/server.js`); the archived
+  PHP backend is not part of runtime. Requests pass through the Express app
+  and API middleware, then from route groups to controllers, services, and models.
 * The database is MongoDB Atlas (`gamehub_2_0`), reached through one shared
   `MongoClient` per Node process (`server/src/config/db.js`).
-* Two external services participate narrowly: Google verifies sign-in tokens
-  and syncs reservations, and Gmail delivers staff and customer mail. Neither
-  stores application state.
+* Gmail delivers invitations and reservation messages. Google Calendar can
+  sync reservations when configured. These integrations do not own the
+  application's core records.
+* Local development uses HTTP on separate frontend/backend ports. Public HTTPS
+  termination is a deployment concern documented in
+  `docs/SSL_TLS_Remediation_Plan.md`; the current Node server listens on HTTP.
 
 ## 2. Backend layers
 
@@ -44,42 +43,74 @@ Request
   |
   v
 server/src/server.js ......... Loads .env, starts Express server, set up
-                               graceful shutdown, wires models → services →
-                               controllers → routes.
+                               graceful shutdown and session-expiry sweep.
   |
   v
-server/src/routes/index.js ... Mounts route groups under /api:
-                                public, auth, admin, tables, session,
-                                transaction, report.
+server/src/app.js ............ Configures CORS, rate limiting, body parsing,
+                               root probe, not-found and error handling.
   |
   v
-server/src/controllers/*.js  HTTP in/out only: parse body, call service,
-                             send through view. No DB queries.
+server/src/bootstrap.js ...... Connects to MongoDB and wires models → services
+                               → controllers → routes before accepting traffic.
   |
   v
-server/src/services/*.js     Business rules, transactions, audit logs.
-                             Accept actor, now, db, mailer explicitly.
+server/src/routes/index.js ... Mounts route groups under /api and applies
+                               authentication, global write/action limits,
+                               super-admin scope and feature-access checks.
   |
   v
-server/src/models/*.js       Named Mongo queries + BSON conversions.
-                             Return plain objects.
+server/src/routes/*.js ....... Defines endpoint paths, HTTP methods and
+                               route-specific middleware.
   |
-  +-- server/src/config/db.js ...... One MongoClient per process,
-  |                                   database from MONGODB_DB.
-  +-- server/src/config/env.js ... Env validation, fail-fast,
-  |                                 assertTestDb guard.
-  +-- server/src/views/*.js ...... JSON serializers (MVC View).
-  +-- server/src/middleware/*.js . Auth guards, error mapping, not-found,
-                                   CORS, session, rate limiting.
+  v
+server/src/controllers/index.js HTTP input/output; calls services and returns
+                               JSON responses. No database queries.
+  |
+  v
+server/src/services/*.js ...... Business rules and workflows, including
+                               transactions, integrations and audit logging.
+  |
+  v
+server/src/models/*.js ........ Named MongoDB queries and data conversions.
+  |
+  +-- server/src/config/db.js ... One MongoClient per process.
+  +-- server/src/config/env.js .. Environment validation and fail-fast startup.
+  +-- server/src/views/index.js . Response serialization helpers.
+  +-- server/src/middleware/ ... Authentication/RBAC, feature access,
+                                  rate limits, 404 and centralized errors.
 ```
 
-Conventions: controllers return plain objects; views serialize to JSON.
-Errors are thrown (`HttpError(status, message)`) and converted centrally by
-`errorHandler.js`, so every failure has the shape `{ok:false, error:"..."}`
-with a correct status. Migrations and seed work are one-time scripts, never
-per-request queries.
+`server/src/bootstrap.js` is the composition root: it creates the dependencies
+and supplies them to the application. Controllers handle HTTP, services own
+business decisions, and models own database access. Errors are mapped centrally
+by `errorHandler.js` to the API error response shape. Setup and seed work belongs
+in one-time scripts, not request handlers.
 
-### 2.1 Admin settings and integration endpoints
+### 2.1 Current endpoint map
+
+Every endpoint below is mounted under `/api`. The route files are the source of
+truth for methods, paths and route middleware; `routes/index.js` registers the
+groups on the API router.
+
+| Route group | Main endpoint families | Purpose / access |
+|---|---|---|
+| `public.routes.js` | `GET /health`, `GET /config`, `GET /tables/availability`, `GET /rates`; reservation create, hold, lookup and cancel routes | Public health/config and customer-facing availability/reservation flow. `GET /reservations` and cashier reservation decisions are staff operations even though registered in this group. |
+| `auth.routes.js` | `POST /login`, `POST /auth/google`, cashier registration, invitation lookup, forgot/reset password; `POST /logout`, `GET /me`, profile and self activity routes | Public authentication and registration endpoints plus authenticated current-user/profile functions. |
+| `admin.routes.js` | `/admin/invitations`, `/admin/cashiers`, `/admin/admins`, `/admin/settings/integrations`, `/admin/activity-logs` | Admin staff and invitation management, read-only integration status, and audit history. |
+| `superAdmin.routes.js` | `/super-admin/settings/integrations`, `/super-admin/settings/login-protection`, `/super-admin/settings/feature-access`, `/super-admin/2fa` | Super-admin integration credentials/toggles, login rate-limit settings, role feature access, and authenticator devices. |
+| `tables.routes.js` | `/admin/tables`, `/admin/rates`, `GET /cashier/tables` | Admin table/rate management and cashier table listing. Public availability is in `public.routes.js`. |
+| `session.routes.js` | `/admin/sessions`, `/cashier/sessions` and cashier session start/extend/end/cancel | View and manage billiard sessions. |
+| `products.routes.js` | `/admin/products`, `/cashier/products` | Admin product catalogue management and cashier read-only menu. |
+| `orders.routes.js` | `/cashier/sessions/:id/bill`, `/cashier/sessions/:id/orders` | View a session bill; cashiers add, update, and remove order lines. |
+| `transaction.routes.js` | `/cashier/transactions`, `/admin/transactions` | Record and list payment transactions; both roles have scoped reads. |
+| `report.routes.js` | `/admin/reports/daily`, `/monthly`, `/income`, `/export` | Admin summaries and CSV export. |
+
+Authorization is intentionally not inferred from the URL group alone: route
+middleware and controller/service checks enforce the required role. In
+particular, super-admin access is restricted to its own settings and account
+functions, while administrative operations belong to the admin/cashier roles.
+
+### 2.2 Admin settings and integration endpoints
 
 - `GET /api/config` is public and exposes feature state only:
   `{"ok":true,"integrations":{"googleAuth":{"enabled":true,"clientId":"..."},"googleMaps":{"enabled":false,"apiKey":""},"recaptcha":{"enabled":false,"siteKey":""}},"exports":{"receiptPdf":true,"csvExport":true}}`.
@@ -158,22 +189,14 @@ administrator, both created directly in the database):
   `GOOGLE_CLIENT_ID` only while no settings document exists; unknown emails
   404, non-staff emails 403). No endpoint creates administrators.
 * The super administrator signs in with email + password or Google; sign-in
-  does not ask for an authenticator code. Its only data access is
-  `/api/super-admin/settings/integrations`: list activation state and masked
-  credentials, and send `{enabled}` and/or `{credentials}` + `code` for one
-  integration (a current authenticator code is required for any credential
-  change; a toggle needs none). The app is paired from the Authenticator app
-  (2FA) section on the API Integrations page
-  through its own `/api/super-admin/2fa` endpoints, and credential changes
-  stay blocked until it is. Up to five devices can be paired at once, each
-  with its own encrypted secret; a code from any of them is accepted, and a
-  device can be removed individually (the last one only by turning 2FA off).
-  Every regular `/api/admin/`
-  endpoint treats it as unauthorized. A global `superAdminScope` middleware
-  additionally rejects `/api/admin/*`, `/api/cashier/*`, and the full
-  reservation list for this role, so endpoints that only check for a login
-  cannot be reached either. The service layer enforces the split even if a
-  route guard is bypassed.
+  does not ask for an authenticator code. This role manages integrations,
+  login-protection settings, feature access and its own authenticator devices
+  through the `/api/super-admin/...` routes. A current authenticator code is
+  required for integration credential changes and other protected 2FA actions;
+  toggling an integration alone does not require step-up verification. Up to
+  five devices can be paired, and a device can be removed individually. The
+  global `superAdminScope` blocks operational admin/cashier endpoints and the
+  full reservation list for this role.
 * Authentication is stateless JWT (HS256 signed with `JWT_SECRET`). Login and
   Google sign-in return the token and set it as the `AUTH_COOKIE_NAME`
   (`gh_token`) HttpOnly cookie — `sameSite=lax`, `path=/`, `secure` in
@@ -192,10 +215,17 @@ administrator, both created directly in the database):
 | `tables` | name (unique), status (available/occupied/reserved/maintenance), archived flag | unique `name` |
 | `rates` | type (regular/special), pricePerHour, active | (tiny; type lookup) |
 | `sessions` | tableId, tableName, customerName, cashierId, cashierName, startTime, endTime, plannedMinutes, status, pricePerHour, rateType, closedAt, createdAt, updatedAt | unique partial `tableId` where `status="active"` |
+| `reservations` | customer/contact details, reference, table/date/time, status, hold/Calendar metadata | reference and overlap/hold constraints |
+| `reservationLocks` / `reservationHolds` | short-lived reservation leases and guest-form holds | TTL indexes for expiry |
+| `invitations` | invited email, token hash, expiry and use state | token lookup / expiry |
+| `products` | food/beverage catalogue fields, active/archive state | product lookup/list indexes |
 | `transactions` | ref (unique GH-YYYYMMDD-XXXX), sessionId (unique), tableId, tableName, customerName, cashierId, cashierName, minutes, billedHours, pricePerHour, rateType, total, method, received, change, paidAt, createdAt | unique `ref`, unique `sessionId`, compound `{paidAt, method}` |
 | `activityLogs` | actorId, action, target, at, meta | `{at}` |
-| `settings` | key (`googleAuth`, `googleMaps`, `googleCalendar`, `recaptcha`, `receiptPdf`, `csvExport`), enabled, credentials, updatedAt, updatedBy | unique `key` |
+| `settings` | integration settings plus feature-access and login-rate-limit configuration | unique `key` |
 | `healthcheck` | heartbeat document | — |
+
+Food-and-beverage order lines are embedded in the related session document
+(`sessions.fnbOrders`); they do not have a separate MongoDB collection.
 
 Index strategy: uniqueness where identity demands it, and compound filters
 matching the list endpoints (`{role,status}`, `{status,archived}`). At current
@@ -209,23 +239,31 @@ Frontend/
   index.html               Customer landing (hero, location, map)
   login/index.html         Redirect so bare /login resolves
   src/function/auth/       Login (single step + Google), cashier signup form
-  src/function/admin/      Admin dashboard, staff, credentials, operations
-  src/function/super-admin/ Integration, login protection, and security pages
-  src/function/cashiers/   Cashier dashboard
-  src/function/tables/     Tables, rates page, sessions view
-  src/function/shared/     Landing status logic
+  src/function/admin/      Admin dashboard, staff, menu/products, settings,
+                            transactions and activity log
+  src/function/super-admin/ Integrations, feature access, login protection,
+                            security and activity pages
+  src/function/cashiers/   Cashier dashboard, sessions, reservations, tables,
+                            menu, settings and activity pages
+  src/function/tables/     Admin tables, rates and sessions pages
+  src/function/shared/     Shared customer-facing status logic
   js/config.js             Single Backend base URL
-  js/api.js                One fetch wrapper per endpoint (auth cookie always sent)
-  js/dash.js               Shell behavior, admin settings gear menu, shared dialogs
+  js/api.js                Shared fetch wrapper; includes auth cookie
+  js/dash.js               Dashboard shell behavior and shared dialogs
+  js/loading.js            Shared request loading indicator
+  js/nav.js                Shared navigation behavior
+  js/reservations.js       Shared reservation helpers
   css/styles.css           Landing + auth theme
-  css/dashboard.css        Staff shell theme (tokens, sidebar, cards, tables, badges, dialogs)
-  css/settings.css         Admin settings page, integration cards, gear menu (admin only)
+  css/dashboard.css        Staff shell theme
+  css/settings.css         Settings and integration-card styles
 ```
 
-* Pages are paired 1:1 with backend areas (`auth/`, `admin/`, `tables/`…),
-  so any screen can be explained as "this page calls these endpoints".
-* Guards run before render: each protected page calls `GET /api/me` and
-  bounces by role. Login redirects by role to the matching dashboard.
+* Frontend areas broadly mirror backend features, but are not a strict 1:1
+  mapping: for example, public reservation and availability endpoints are
+  registered in `public.routes.js`, while their UI and helper code spans
+  shared frontend files.
+* Protected pages check `GET /api/me` and redirect based on the signed-in
+  user's role. Login redirects to the matching dashboard.
 * All confirmations and inputs use the shared dialog system
   (`dashConfirm`, `dashPrompt`, `dashSelect`, `dashEditCashier` time pickers);
   no native browser popups remain.
@@ -238,11 +276,10 @@ Frontend/
 
 1. Secrets live only in `server/.env` (ignored by git). The Frontend must
    never see connection strings, mail passwords, or hashes.
-2. Every state-changing and every listing endpoint re-checks the JWT and the
-   live user document server-side; role comes from the verified claims plus
-   that document, never from request data.
-   Integration credentials are admin-only and activation is super-admin-only;
-   neither role can exercise the other's capability.
+2. Every protected state-changing and listing endpoint verifies the JWT and
+   live user document server-side; role comes from the authenticated user,
+   never from request data. The super-admin manages integration credentials
+   and activation; the admin can view integration status only.
 3. Passwords are bcrypt-hashed and invite tokens are SHA-256-hashed; plain
    values never touch the database, logs, or responses. List endpoints
    project hashes out.
@@ -255,10 +292,11 @@ Frontend/
    Frontend and Backend share the `localhost` host so the JWT auth cookie applies.
 6. Validation is allow-list style per endpoint (roles, statuses, name and
    username shapes, positive prices); unknown fields are ignored, never stored.
-7. Rate limiting protects every `/api` request (`express-rate-limit`, in-memory
-   per process): a broad per-IP budget, a tighter write budget per user, a
-   failed-attempt budget for login/authenticator-change/register/invite lookups, and a
-   guest-only reservation budget. Rejections are `429` with `Retry-After`; see
+7. Rate limiting protects `/api` with in-memory per-process limits:
+   a global per-IP budget, write and identical-action limits, plus targeted
+   limits for authentication, guest reservations, staff lists, reports/exports,
+   audit logs, notifications, integration checks, profile edits and health
+   checks. Rejections are `429` with `Retry-After`; see
    `server/src/middleware/rateLimit.js` and the `*_RATE_LIMIT_*` env keys.
 
 ## 7. Performance notes
@@ -274,12 +312,16 @@ Frontend/
   verification off the login critical path if they ever block UX; prefer
   production Node (persistent topology) and the nearest Atlas region.
 
-## 8. Roadmap (from `docs/`)
+## 8. Current capabilities and deployment work
 
-* Session lifecycle (start/extend/end/timer) with per-minute billing.
-* Reservations with overlap protection and guest lookup by reference.
-* Food & beverage catalog and ordering (no inventory tracking).
-* Cash/GCash payments with change calculation and digital receipts.
-* Reports (daily/monthly/usage/hours), date filtering, CSV export.
-* Cashier-role endpoints under `server/src/routes/` as the session and
-  billing features land.
+The current route set includes authentication and staff administration, table
+and rate management, reservations, session lifecycle, product catalogue and
+session orders, transactions, reports, audit logs, integration settings, and
+feature-access controls. The roadmap bullets in older sprint notes describe
+planned work at the time those notes were written; use the live route files and
+current sprint documentation to establish implementation status.
+
+Production HTTPS is separate from application routing. The repository's
+`docs/SSL_TLS_Remediation_Plan.md` describes the proposed reverse-proxy
+architecture, public hostnames and verification criteria; it is not evidence
+that public TLS deployment has already been completed.

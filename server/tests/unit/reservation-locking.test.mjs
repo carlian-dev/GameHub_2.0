@@ -109,43 +109,74 @@ describe("reservation locking — form holds (Ongoing reservation)", () => {
   });
 
   it("locks the table for other guests until it is released", async () => {
-    const store = createReservationHoldStore({ ttlMs: 5000 });
-    const first = await store.acquire(TABLE, "");
+    const tableId = "507f1f77bcf86cd79943aa02";
+    const store = createReservationHoldStore();
+    const first = await store.acquire(tableId, "");
     assert.ok(first.token);
+    const remaining = Date.parse(first.expiresAt) - Date.now();
+    assert.ok(remaining > 59000 && remaining <= 60000);
 
     await assert.rejects(
-      () => store.acquire(TABLE, "other-guest"),
+      () => store.acquire(tableId, "other-guest"),
       (err) => err.status === 409
     );
+    await store.release(tableId, "other-guest");
+    assert.equal((await store.active(tableId)).owner, first.token);
 
     // The holder can refresh its own lease.
-    const extended = await store.acquire(TABLE, first.token);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const extended = await store.acquire(tableId, first.token);
     assert.equal(extended.token, first.token);
+    assert.ok(Date.parse(extended.expiresAt) > Date.parse(first.expiresAt));
 
-    await store.release(TABLE, first.token);
-    const next = await store.acquire(TABLE, "other-guest");
+    await store.release(tableId, first.token);
+    const next = await store.acquire(tableId, "other-guest");
     assert.equal(next.token, "other-guest");
-    await store.release(TABLE, "other-guest");
+    await store.release(tableId, "other-guest");
   });
 
   it("drops a hold regardless of owner when staff occupy the table", async () => {
+    const tableId = "507f1f77bcf86cd79943aa03";
     const store = createReservationHoldStore();
-    await store.acquire(TABLE, "guest-token");
-    await store.releaseAny(TABLE);
-    assert.equal(await store.active(TABLE), null);
+    await store.acquire(tableId, "guest-token");
+    await store.releaseAny(tableId);
+    assert.equal(await store.active(tableId), null);
 
-    const next = await store.acquire(TABLE, "another-guest");
+    const next = await store.acquire(tableId, "another-guest");
     assert.equal(next.token, "another-guest");
-    await store.release(TABLE, "another-guest");
+    await store.release(tableId, "another-guest");
   });
 
   it("lets another guest take over once the lease expires", async () => {
+    const tableId = "507f1f77bcf86cd79943aa04";
     const store = createReservationHoldStore({ ttlMs: 20 });
-    await store.acquire(TABLE, "slow-guest");
+    await store.acquire(tableId, "slow-guest");
     await new Promise((r) => setTimeout(r, 40));
-    const next = await store.acquire(TABLE, "next-guest");
+    const next = await store.acquire(tableId, "next-guest");
     assert.equal(next.token, "next-guest");
-    await store.release(TABLE, "next-guest");
+    await store.release(tableId, "next-guest");
+  });
+
+  it("does not extend a hold beyond its maximum lifetime", async () => {
+    const tableId = "507f1f77bcf86cd79943aa05";
+    const store = createReservationHoldStore({
+      ttlMs: 1000,
+      maxDurationMs: 40,
+    });
+    const first = await store.acquire(tableId, "");
+    const renewed = await store.acquire(tableId, first.token);
+    assert.equal(renewed.expiresAt, first.expiresAt);
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await assert.rejects(
+      () => store.acquire(tableId, first.token),
+      (err) => err.status === 409
+    );
+    assert.equal(await store.active(tableId), null);
+
+    const next = await store.acquire(tableId, "next-guest");
+    assert.equal(next.token, "next-guest");
+    await store.release(tableId, "next-guest");
   });
 
   it("rejects a booking while another guest holds the table, then frees it on success", async () => {

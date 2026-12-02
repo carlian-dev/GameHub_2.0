@@ -9,6 +9,7 @@
 //   GameHubRecaptcha.reset();                     // after a rejected submit
 (function () {
   const SCRIPT_ID = "gh-recaptcha-script";
+  const CALLBACK_NAME = "__gameHubRecaptchaReady";
   let configPromise = null;
   let scriptPromise = null;
   let widgetId = null;
@@ -31,7 +32,7 @@
           // Transient failures must not pin the page to "disabled": the next
           // call retries instead of hiding the widget forever.
           configPromise = null;
-          return { enabled: false, siteKey: "" };
+          throw new Error("Unable to load reCAPTCHA settings. Please refresh and try again.");
         });
     }
     return configPromise;
@@ -52,23 +53,53 @@
     scriptPromise = new Promise((resolve, reject) => {
       const script = document.createElement("script");
       script.id = SCRIPT_ID;
-      script.src = "https://www.google.com/recaptcha/api.js?render=explicit";
+      script.src =
+        `https://www.google.com/recaptcha/api.js?onload=${CALLBACK_NAME}&render=explicit`;
       script.async = true;
       script.defer = true;
+      let settled = false;
+      const timeout = setTimeout(fail, 15000);
+
+      function cleanup() {
+        clearTimeout(timeout);
+        delete window[CALLBACK_NAME];
+      }
 
       function fail() {
+        if (settled) return;
+        settled = true;
+        cleanup();
         script.remove();
         reject(new Error("reCAPTCHA is unavailable"));
       }
 
-      script.onload = () => {
-        if (window.grecaptcha && typeof window.grecaptcha.render === "function") {
-          resolve();
-        } else {
+      function ready() {
+        const api = window.grecaptcha;
+        if (!api || typeof api.ready !== "function") {
           fail();
+          return;
+        }
+        api.ready(() => {
+          if (typeof api.render !== "function") {
+            fail();
+            return;
+          }
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve();
+        });
+      }
+
+      window[CALLBACK_NAME] = ready;
+      script.onerror = fail;
+      script.onload = () => {
+        if (typeof window[CALLBACK_NAME] === "function") {
+          // The provider callback normally runs before the load event. If it
+          // did not, use the API's own readiness queue before checking render.
+          ready();
         }
       };
-      script.onerror = fail;
       document.head.appendChild(script);
     }).catch((err) => {
       // Never cache a failure: the next render() may retry the load.
@@ -89,11 +120,21 @@
   async function render(el) {
     if (!el) return false;
     host = el;
-    const cfg = await config();
+    let cfg;
+    try {
+      cfg = await config();
+    } catch (e) {
+      el.textContent = e.message;
+      el.setAttribute("role", "status");
+      el.setAttribute("aria-live", "polite");
+      el.hidden = false;
+      return false;
+    }
     if (!cfg.enabled) {
       el.hidden = true;
       return false;
     }
+    el.textContent = "";
     try {
       await loadScript();
       await new Promise((resolve) => window.grecaptcha.ready(resolve));
@@ -110,7 +151,10 @@
     } catch (e) {
       // A blocked/failed widget must not break the form; the server still
       // enforces the token if the integration is enabled.
-      el.hidden = true;
+      el.textContent = "Unable to load reCAPTCHA. Check your connection and refresh this page.";
+      el.setAttribute("role", "status");
+      el.setAttribute("aria-live", "polite");
+      el.hidden = false;
       if (window.console && console.warn) {
         console.warn("[gamehub] reCAPTCHA could not be loaded:", e && e.message ? e.message : e);
       }

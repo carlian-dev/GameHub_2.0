@@ -89,8 +89,8 @@ describe("googleCalendarService", () => {
     assert.match(body.summary, /Maria Cruz/);
     assert.match(body.description, /RS-20261105-ABCD/);
     assert.match(body.description, /09171234567/);
-    assert.equal(body.start.dateTime, "2026-11-05T11:00:00.000Z");
-    assert.equal(body.end.dateTime, "2026-11-05T13:00:00.000Z");
+    assert.equal(body.start.dateTime, "2026-11-05T19:00:00+08:00");
+    assert.equal(body.end.dateTime, "2026-11-05T21:00:00+08:00");
     assert.equal(body.start.timeZone, "Asia/Manila");
     assert.equal(body.end.timeZone, "Asia/Manila");
   });

@@ -18,6 +18,23 @@ const SCOPE = "https://www.googleapis.com/auth/calendar.events";
 const TIME_ZONE = "Asia/Manila";
 const TIMEOUT_MS = 10000;
 
+function manilaDateTime(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const get = (type) => parts.find((part) => part.type === type)?.value || "";
+  return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}:${get("second")}+08:00`;
+}
+
 function b64url(value) {
   return Buffer.from(value).toString("base64url");
 }
@@ -118,9 +135,9 @@ export function googleCalendarService({
         `Contact: ${r.contactNumber || "—"}`,
         `Duration: ${r.durationMinutes || 0} min`,
       ].join("\n"),
-      // UTC instants; timeZone is what the calendar shows the event in.
-      start: { dateTime: new Date(r.startTime).toISOString(), timeZone: TIME_ZONE },
-      end: { dateTime: new Date(r.endTime).toISOString(), timeZone: TIME_ZONE },
+      // Manila wall-clock instants with an explicit UTC+8 offset.
+      start: { dateTime: manilaDateTime(r.startTime), timeZone: TIME_ZONE },
+      end: { dateTime: manilaDateTime(r.endTime), timeZone: TIME_ZONE },
     };
   }
 

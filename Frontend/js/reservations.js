@@ -34,6 +34,7 @@
 
   const CONTACT_RE = /^[0-9+\-\s()]{7,25}$/;
   const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const TIME_ZONE = "Asia/Manila";
   const fields = [tableSel, dateIn, timeIn, durSel, nameIn, contactIn, emailIn];
   let submitting = false;
   let showErrors = false;
@@ -211,21 +212,38 @@
   }
 
   function todayISO() {
-    const d = new Date();
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${y}-${m}-${day}`;
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: TIME_ZONE,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date());
+    const get = (type) => parts.find((part) => part.type === type)?.value || "";
+    return `${get("year")}-${get("month")}-${get("day")}`;
   }
 
   function parseStart() {
     if (!dateIn.value || !timeIn.value) return null;
-    const d = new Date(`${dateIn.value}T${timeIn.value}`);
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateIn.value);
+    const timeMatch = /^(\d{2}):(\d{2})$/.exec(timeIn.value);
+    if (!match || !timeMatch) return null;
+    const [, year, month, day] = match;
+    const [, hour, minute] = timeMatch;
+    // Reservations are Asia/Manila wall-clock times, not browser-local times.
+    // Manila is UTC+8 and does not observe daylight saving time.
+    const d = new Date(Date.UTC(
+      Number(year),
+      Number(month) - 1,
+      Number(day),
+      Number(hour) - 8,
+      Number(minute)
+    ));
     return isNaN(d.getTime()) ? null : d;
   }
 
   function fmtDay(d) {
     return new Intl.DateTimeFormat(undefined, {
+      timeZone: TIME_ZONE,
       weekday: "short",
       month: "short",
       day: "numeric",
@@ -234,6 +252,7 @@
 
   function fmtClock(d) {
     return new Intl.DateTimeFormat(undefined, {
+      timeZone: TIME_ZONE,
       hour: "numeric",
       minute: "2-digit",
     }).format(d);
